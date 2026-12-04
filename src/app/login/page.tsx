@@ -31,6 +31,7 @@ interface SsoPendingLinkInfo {
   email?: string;
   fullName?: string;
   hasPassword?: boolean;
+  hasGoogleIdentity?: boolean;
   returnTo?: string;
   hasActiveMatchingSession?: boolean;
 }
@@ -150,6 +151,8 @@ function LoginForm() {
   useEffect(() => {
     if (
       linkPending ||
+      ssoLinkRequired ||
+      (daomIdConfig?.ssoEnabled && daomIdConfig?.ssoConfigured) ||
       !daomIdConfig?.enabled ||
       !daomIdConfig?.configured ||
       !daomIdConfig?.googleClientId
@@ -455,25 +458,52 @@ function LoginForm() {
                   </span>
                 </div>
               ) : ssoLinkInfo.hasPassword ? (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="sso-link-password"
-                    className="block text-xs font-bold text-daom-neutral-800 uppercase"
-                  >
-                    Contraseña de tu cuenta histórica DAOM Learning
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="password"
-                      id="sso-link-password"
-                      required
-                      value={ssoLinkPassword}
-                      onChange={(e) => setSsoLinkPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-daom-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-daom-blue min-h-[44px]"
-                    />
-                    <Lock className="w-4 h-4 text-daom-neutral-400 absolute left-3 top-3.5" />
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="sso-link-password"
+                        className="block text-xs font-bold text-daom-neutral-800 uppercase"
+                      >
+                        Contraseña de tu cuenta histórica DAOM Learning
+                      </label>
+                      <Link
+                        href="/recuperar-password"
+                        className="text-[11px] text-daom-blue hover:underline font-semibold"
+                      >
+                        Recuperar contraseña
+                      </Link>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type="password"
+                        id="sso-link-password"
+                        required
+                        value={ssoLinkPassword}
+                        onChange={(e) => setSsoLinkPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-daom-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-daom-blue min-h-[44px]"
+                      />
+                      <Lock className="w-4 h-4 text-daom-neutral-400 absolute left-3 top-3.5" />
+                    </div>
                   </div>
+
+                  {ssoLinkInfo.hasGoogleIdentity && (
+                    <div className="pt-1 border-t border-daom-neutral-100 space-y-2">
+                      <p className="text-[11px] text-daom-neutral-600">
+                        También podés verificar titularidad iniciando sesión con tu cuenta Google histórica:
+                      </p>
+                      <a
+                        href={`/api/auth/google?redirect=${encodeURIComponent(
+                          `/login?sso_link_required=1&redirect=${encodeURIComponent(redirectUrl)}`
+                        )}`}
+                        className="w-full min-h-[44px] px-4 py-2.5 bg-white border border-daom-neutral-300 hover:bg-neutral-50 text-neutral-800 rounded-md font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                      >
+                        <span>Verificar titularidad con Google histórico</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </a>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -489,6 +519,14 @@ function LoginForm() {
                     <span>Verificar titularidad con Google histórico</span>
                     <ArrowRight className="w-4 h-4" />
                   </a>
+                  <div className="text-center">
+                    <Link
+                      href="/recuperar-password"
+                      className="text-[11px] text-daom-blue hover:underline font-semibold"
+                    >
+                      ¿Preferís crear o recuperar tu contraseña local?
+                    </Link>
+                  </div>
                 </div>
               )}
 
@@ -620,23 +658,28 @@ function LoginForm() {
               </a>
             )}
 
-            {daomIdConfig?.enabled && daomIdConfig?.configured && (
-              <div className="flex flex-col items-center justify-center gap-2">
-                <div
-                  ref={gisButtonRef}
-                  data-testid="learning-daom-id-gis-button"
-                  className="w-full flex justify-center min-h-[44px]"
-                />
-                {gisBusy && (
-                  <span className="text-xs text-daom-neutral-500 inline-flex items-center gap-1.5">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Validando acceso con DAOM ID...
-                  </span>
-                )}
-              </div>
-            )}
+            {!(daomIdConfig?.ssoEnabled && daomIdConfig?.ssoConfigured) &&
+              daomIdConfig?.enabled &&
+              daomIdConfig?.configured && (
+                <div className="flex flex-col items-center justify-center gap-2">
+                  <div
+                    ref={gisButtonRef}
+                    data-testid="learning-daom-id-gis-button"
+                    className="w-full flex justify-center min-h-[44px]"
+                  />
+                  {gisBusy && (
+                    <span className="text-xs text-daom-neutral-500 inline-flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Validando acceso con DAOM ID...
+                    </span>
+                  )}
+                </div>
+              )}
 
-            {(!daomIdConfig?.enabled || !daomIdConfig?.configured || !gisReady) && (
+            {((daomIdConfig?.ssoEnabled && daomIdConfig?.ssoConfigured) ||
+              !daomIdConfig?.enabled ||
+              !daomIdConfig?.configured ||
+              !gisReady) && (
               <a
                 href={`/api/auth/google?redirect=${encodeURIComponent(redirectUrl)}`}
                 data-testid="learning-google-login-button"

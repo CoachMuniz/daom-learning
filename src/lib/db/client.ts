@@ -32,6 +32,7 @@ function loadSqliteDatabaseSync(): any {
 class PostgresDatabase implements IDatabase {
   private pool: Pool;
   private schemaApplied = false;
+  private schemaPromise: Promise<void> | null = null;
 
   constructor(connectionString: string) {
     const isLocal = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
@@ -66,6 +67,16 @@ class PostgresDatabase implements IDatabase {
 
   async ensureSchema(): Promise<void> {
     if (this.schemaApplied) return;
+    if (!this.schemaPromise) {
+      this.schemaPromise = this.runEnsureSchema().catch((err) => {
+        this.schemaPromise = null;
+        throw err;
+      });
+    }
+    await this.schemaPromise;
+  }
+
+  private async runEnsureSchema(): Promise<void> {
     const schemaPath = path.join(process.cwd(), "src", "lib", "db", "schema.sql");
     if (fs.existsSync(schemaPath)) {
       const sql = fs.readFileSync(schemaPath, "utf-8");
@@ -96,59 +107,59 @@ class PostgresDatabase implements IDatabase {
         client.release();
       }
     }
-    
-      // Garantizar que la cuenta de administrador principal sea daom.weightlifting@gmail.com en Postgres
-      try {
-        await this.pool.query("UPDATE users SET role = 'ADMIN' WHERE LOWER(email) = 'daom.weightlifting@gmail.com'");
-      } catch (err) {
-        console.warn("Error reconciliando rol ADMIN en Postgres:", err);
-      }
 
-      // Garantizar columna google_meet_url en Postgres
-      try {
-        await this.pool.query("ALTER TABLE training_editions ADD COLUMN IF NOT EXISTS google_meet_url TEXT");
-      } catch (err) {
-        // Ignorar si ya existe
-      }
+    // Garantizar que la cuenta de administrador principal sea daom.weightlifting@gmail.com en Postgres
+    try {
+      await this.pool.query("UPDATE users SET role = 'ADMIN' WHERE LOWER(email) = 'daom.weightlifting@gmail.com'");
+    } catch (err) {
+      console.warn("Error reconciliando rol ADMIN en Postgres:", err);
+    }
 
-      // Garantizar columna whatsapp_group_url en Postgres (DAOM-LEARNING-MANUAL-ENROLLMENTS-01)
-      try {
-        await this.pool.query("ALTER TABLE training_editions ADD COLUMN IF NOT EXISTS whatsapp_group_url TEXT");
-      } catch (err) {
-        // Ignorar si ya existe
-      }
+    // Garantizar columna google_meet_url en Postgres
+    try {
+      await this.pool.query("ALTER TABLE training_editions ADD COLUMN IF NOT EXISTS google_meet_url TEXT");
+    } catch {
+      // Ignorar si ya existe
+    }
 
-      // Garantizar tablas de sesiones revocables y anti-replay SSO en Postgres (H022)
-      try {
-        await this.pool.query(`
-          CREATE TABLE IF NOT EXISTS user_sessions (
-            sid TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            daom_id_sub TEXT,
-            sso_sid TEXT,
-            created_at TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-            revoked_at TEXT
-          );
-        `);
-        await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);");
-        await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_daom_sub ON user_sessions(daom_id_sub);");
-        await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_sso_sid ON user_sessions(sso_sid);");
-        await this.pool.query(`
-          CREATE TABLE IF NOT EXISTS daom_sso_consumed_jtis (
-            jti TEXT PRIMARY KEY,
-            expires_at TEXT NOT NULL,
-            consumed_at TEXT NOT NULL
-          );
-        `);
-        await this.pool.query(
-          "CREATE INDEX IF NOT EXISTS idx_daom_sso_consumed_jtis_expires ON daom_sso_consumed_jtis(expires_at);"
-        );
-      } catch (err) {
-        console.warn("Error asegurando tablas SSO H022 en Postgres:", err);
-      }
+    // Garantizar columna whatsapp_group_url en Postgres (DAOM-LEARNING-MANUAL-ENROLLMENTS-01)
+    try {
+      await this.pool.query("ALTER TABLE training_editions ADD COLUMN IF NOT EXISTS whatsapp_group_url TEXT");
+    } catch {
+      // Ignorar si ya existe
+    }
 
-      this.schemaApplied = true;
+    // Garantizar tablas críticas de sesiones revocables, anti-replay SSO e índice 1:1 en Postgres (H022)
+    // NO silenciar fallos: si estas DDL fallan, schemaApplied permanece false y schemaPromise se limpia.
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        sid TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        daom_id_sub TEXT,
+        sso_sid TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+    `);
+    await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);");
+    await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_daom_sub ON user_sessions(daom_id_sub);");
+    await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_sso_sid ON user_sessions(sso_sid);");
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS daom_sso_consumed_jtis (
+        jti TEXT PRIMARY KEY,
+        expires_at TEXT NOT NULL,
+        consumed_at TEXT NOT NULL
+      );
+    `);
+    await this.pool.query(
+      "CREATE INDEX IF NOT EXISTS idx_daom_sso_consumed_jtis_expires ON daom_sso_consumed_jtis(expires_at);"
+    );
+    await this.pool.query(
+      "CREATE UNIQUE INDEX IF NOT EXISTS uq_user_auth_identities_user_provider ON user_auth_identities(user_id, provider);"
+    );
+
+    this.schemaApplied = true;
   }
 
   async query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
@@ -433,6 +444,7 @@ class SqliteDatabase implements IDatabase {
               consumed_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_daom_sso_consumed_jtis_expires ON daom_sso_consumed_jtis(expires_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_user_auth_identities_user_provider ON user_auth_identities(user_id, provider);
           `);
         } catch {}
 

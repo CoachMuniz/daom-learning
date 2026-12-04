@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   findUserByEmail,
+  findUserById,
   getUserEnrollments,
   getUserMaterialEntitlements,
   getUserCertificates,
   getUserAttendance,
 } from "@/lib/db/repository";
-import { verifySessionToken } from "@/lib/auth/jwt";
+import { verifyActiveSessionToken } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
 
@@ -32,10 +33,13 @@ export async function POST(request: Request) {
       if (token === configuredKey) {
         isAuthorized = true;
       } else {
-        const payload = await verifySessionToken(token);
+        const payload = await verifyActiveSessionToken(token);
         if (payload) {
-          isAuthorized = true;
-          authenticatedEmailFromToken = payload.email;
+          const tokenUser = await findUserById(payload.userId);
+          if (tokenUser && tokenUser.is_active) {
+            isAuthorized = true;
+            authenticatedEmailFromToken = tokenUser.email;
+          }
         }
       }
     }

@@ -4,6 +4,7 @@ import {
   DAOM_SSO_PENDING_LINK_COOKIE,
   SSO_NO_STORE_HEADERS,
   clearHostOnlyCookie,
+  getDaomIdSsoConfig,
   isAdminPath,
   isDaomIdSsoEnabled,
   readCookieFromRequest,
@@ -12,16 +13,58 @@ import {
   verifySsoPendingLinkCookie,
 } from "@/lib/auth/daom-id-sso";
 import { verifyPassword } from "@/lib/auth/passwords";
-import { createSession, getCurrentUser, SESSION_COOKIE_NAME } from "@/lib/auth/session";
+import {
+  createSession,
+  getCurrentSession,
+  getCurrentUser,
+  SESSION_COOKIE_NAME,
+} from "@/lib/auth/session";
 import {
   findIdentityByProvider,
   findIdentityByUserAndProvider,
   findUserByEmail,
   linkUserIdentity,
   recordAuditLog,
+  revokeUserSessionBySid,
 } from "@/lib/db/repository";
 
 export const dynamic = "force-dynamic";
+
+function isAllowedSameOriginRequest(request: NextRequest, publicOrigin: string): boolean {
+  let expectedOrigin = "";
+  try {
+    expectedOrigin = new URL(publicOrigin).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  const originHeader = request.headers.get("origin");
+  if (originHeader !== null) {
+    const trimmed = originHeader.trim();
+    if (!trimmed) return false;
+    try {
+      return new URL(trimmed).origin.toLowerCase() === expectedOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  const secFetchSite = (request.headers.get("sec-fetch-site") || "").trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+
+  const referer = request.headers.get("referer");
+  if (referer) {
+    try {
+      return new URL(referer).origin.toLowerCase() === expectedOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 export async function GET(request: NextRequest) {
   if (!isDaomIdSsoEnabled()) {
@@ -43,6 +86,14 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const historicalUser = await findUserByEmail(pending.email);
+  const googleIdentity = historicalUser
+    ? await findIdentityByUserAndProvider(historicalUser.id, "google")
+    : null;
+  const hasPassword = historicalUser
+    ? Boolean(historicalUser.password_hash && historicalUser.password_hash.trim().length > 0)
+    : pending.hasPassword;
+
   const activeUser = await getCurrentUser(request);
   const hasActiveMatchingSession = Boolean(
     activeUser && activeUser.email.toLowerCase() === pending.email.toLowerCase()
@@ -53,7 +104,8 @@ export async function GET(request: NextRequest) {
       pending: true,
       email: pending.email,
       fullName: pending.fullName,
-      hasPassword: pending.hasPassword,
+      hasPassword,
+      hasGoogleIdentity: Boolean(googleIdentity),
       returnTo: pending.returnTo,
       hasActiveMatchingSession,
     },
@@ -66,6 +118,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { success: false, error: "DAOM_ID_SSO_DISABLED" },
       { status: 404, headers: SSO_NO_STORE_HEADERS }
+    );
+  }
+
+  const cfg = getDaomIdSsoConfig(request);
+  if (!isAllowedSameOriginRequest(request, cfg.publicOrigin)) {
+    return NextResponse.json(
+      { success: false, error: "SSO_ORIGIN_NOT_ALLOWED" },
+      { status: 403, headers: SSO_NO_STORE_HEADERS }
+    );
+  }
+
+  const contentType = (request.headers.get("content-type") || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    return NextResponse.json(
+      { success: false, error: "UNSUPPORTED_MEDIA_TYPE" },
+      { status: 415, headers: SSO_NO_STORE_HEADERS }
     );
   }
 
@@ -125,6 +193,7 @@ export async function POST(request: NextRequest) {
   // Prueba de titularidad histórica: (a) contraseña local válida OR (b) sesión local autenticada activa de la misma cuenta
   const providedPassword = typeof body?.password === "string" ? body.password : "";
   let proofMethod: "password" | "active_session" | null = null;
+  let priorLocalSessionSid: string | null = null;
 
   if (providedPassword.length > 0) {
     const hasPasswordHash = Boolean(user.password_hash && user.password_hash.trim().length > 0);
@@ -148,13 +217,16 @@ export async function POST(request: NextRequest) {
     }
     proofMethod = "password";
   } else {
-    const activeUser = await getCurrentUser(request);
+    const activeSession = await getCurrentSession(request);
+    const activeUser = activeSession ? await getCurrentUser(request) : null;
     if (
+      activeSession &&
       activeUser &&
       activeUser.id === user.id &&
       activeUser.email.toLowerCase() === user.email.toLowerCase()
     ) {
       proofMethod = "active_session";
+      priorLocalSessionSid = activeSession.sid || null;
     }
   }
 
@@ -238,6 +310,10 @@ export async function POST(request: NextRequest) {
     );
     clearHostOnlyCookie(deniedRes, DAOM_SSO_PENDING_LINK_COOKIE);
     return deniedRes;
+  }
+
+  if (proofMethod === "active_session" && priorLocalSessionSid) {
+    await revokeUserSessionBySid(priorLocalSessionSid);
   }
 
   const sessionToken = await createSession(user, {

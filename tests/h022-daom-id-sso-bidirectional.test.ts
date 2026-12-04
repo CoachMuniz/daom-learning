@@ -3,6 +3,29 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 import { NextRequest } from "next/server";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
+const mockNextCookies = new Map<string, string>();
+
+vi.mock("next/navigation", () => ({
+  redirect: vi.fn((url: string) => {
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  }),
+}));
+
+vi.mock("next/headers", () => ({
+  cookies: () => ({
+    get: (name: string) => {
+      const value = mockNextCookies.get(name);
+      return value !== undefined ? { name, value } : undefined;
+    },
+    set: (name: string, value: string) => {
+      mockNextCookies.set(name, value);
+    },
+    delete: (name: string) => {
+      mockNextCookies.delete(name);
+    },
+  }),
+}));
+
 import { GET as getConfig } from "@/app/api/auth/daom-id/config/route";
 import { GET as getSsoStart } from "@/app/api/auth/daom-id/sso/start/route";
 import { GET as getSsoCallback } from "@/app/api/auth/daom-id/sso/callback/route";
@@ -13,6 +36,8 @@ import {
 import { POST as postBackchannelLogout } from "@/app/api/auth/daom-id/sso/backchannel-logout/route";
 import { POST as postLogout } from "@/app/api/auth/logout/route";
 import { POST as postLegacyLogin } from "@/app/api/auth/login/route";
+import { POST as postParticipantPortal } from "@/app/api/v1/public/participant/portal/route";
+import CampusPage from "@/app/campus/page";
 
 import {
   DAOM_SSO_CHECKED_COOKIE,
@@ -109,6 +134,7 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
 
   beforeEach(() => {
     clearSsoJwksCache();
+    mockNextCookies.clear();
     process.env.ENABLE_DAOM_ID_SSO = "true";
     process.env.ENABLE_DAOM_ID_AUTH = "false";
     process.env.DAOM_ID_SSO_ISSUER = TEST_ISSUER;
@@ -147,9 +173,15 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
     aud?: string;
     iss?: string;
     kid?: string;
+    typ?: string;
     privateKey?: CryptoKey;
     exp?: string;
   }): Promise<string> {
+    const header: { alg: string; kid: string; typ?: string } = {
+      alg: "ES256",
+      kid: opts.kid || "daom-sso-broker-es256-v1",
+    };
+    if (opts.typ) header.typ = opts.typ;
     return await new SignJWT({
       sub: opts.sub,
       sid: opts.sid,
@@ -158,7 +190,7 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
       name: opts.name,
       nonce: opts.nonce,
     })
-      .setProtectedHeader({ alg: "ES256", kid: opts.kid || "daom-sso-broker-es256-v1" })
+      .setProtectedHeader(header)
       .setIssuer(opts.iss || TEST_ISSUER)
       .setAudience(opts.aud || TEST_CLIENT_ID)
       .setIssuedAt()
@@ -174,6 +206,7 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
     iss?: string;
     includeNonce?: boolean;
     omitEvent?: boolean;
+    typ?: string | null;
     privateKey?: CryptoKey;
     kid?: string;
   }): Promise<string> {
@@ -188,8 +221,15 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
     if (opts.includeNonce) {
       claims.nonce = "forbidden-nonce";
     }
+    const header: { alg: string; kid: string; typ?: string } = {
+      alg: "ES256",
+      kid: opts.kid || "daom-sso-broker-es256-v1",
+    };
+    if (opts.typ !== null) {
+      header.typ = opts.typ ?? "logout+jwt";
+    }
     return await new SignJWT(claims)
-      .setProtectedHeader({ alg: "ES256", kid: opts.kid || "daom-sso-broker-es256-v1" })
+      .setProtectedHeader(header)
       .setIssuer(opts.iss || TEST_ISSUER)
       .setAudience(opts.aud || TEST_CLIENT_ID)
       .setIssuedAt()
@@ -206,6 +246,7 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
   }) {
     let lastTokenRequestBody: any = null;
     let jwksFetchCount = 0;
+    const s2sLogoutCalls: any[] = [];
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -231,12 +272,20 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       }
+      if (url === `${TEST_ISSUER}/logout` && init?.method === "POST") {
+        s2sLogoutCalls.push(JSON.parse(String(init?.body || "{}")));
+        return new Response(JSON.stringify({ revoked: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       return new Response("Unmocked URL: " + url, { status: 500 });
     }) as any;
 
     return {
       getLastTokenRequestBody: () => lastTokenRequestBody,
       getJwksFetchCount: () => jwksFetchCount,
+      getS2sLogoutCalls: () => s2sLogoutCalls,
     };
   }
 
@@ -1056,5 +1105,288 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
     expect(jsonLogoutData.globalLogoutUrl).toBe(
       `${TEST_ISSUER}/logout?client_id=${encodeURIComponent(TEST_CLIENT_ID)}&post_logout_redirect_uri=${encodeURIComponent(`${TEST_APP_ORIGIN}/login`)}`
     );
+  });
+
+  it("8. Hardening Audit (HIGH-1, HIGH-2, MEDIUM-3): portal revoca Bearer, /campus degrada sin 503 si falta secret, y enforcement estricto de header.typ", async () => {
+    const db = getDatabase();
+    // HIGH-1: Token SSO revocado es rechazado inmediatamente (401) en /api/v1/public/participant/portal
+    const portalEmail = `portal.revoked.${Date.now()}@daom.test`;
+    const portalSub = `daom-sub-portal-${Date.now()}`;
+    const portalSsoSid = `broker-sid-portal-${Date.now()}`;
+    const portalUser = await createUserWithIdentity({
+      email: portalEmail,
+      fullName: "Alumno Portal Revocable",
+      role: "PARTICIPANT",
+      provider: "daom_id",
+      providerSubject: portalSub,
+      providerEmail: portalEmail,
+    });
+    createdUserIds.push(portalUser.id);
+
+    const activeToken = await createSession(portalUser, {
+      daomIdSub: portalSub,
+      ssoSid: portalSsoSid,
+      revocable: true,
+    });
+
+    // Activo -> 200
+    const portalOkRes = await postParticipantPortal(
+      new Request(`${TEST_APP_ORIGIN}/api/v1/public/participant/portal`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ email: portalEmail }),
+      })
+    );
+    expect(portalOkRes.status).toBe(200);
+
+    // Revocar vía back-channel logout -> inmediatamente 401 en /api/v1/public/participant/portal
+    mockBrokerEndpoints({});
+    const portalJti = `jti-portal-${Date.now()}`;
+    createdJtis.push(portalJti);
+    const portalLogoutJwt = await signBrokerLogoutToken({
+      jti: portalJti,
+      sub: portalSub,
+      sid: portalSsoSid,
+    });
+    const portalBclRes = await postBackchannelLogout(
+      new NextRequest(`${TEST_APP_ORIGIN}/api/auth/daom-id/sso/backchannel-logout`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: `logout_token=${encodeURIComponent(portalLogoutJwt)}`,
+      })
+    );
+    expect(portalBclRes.status).toBe(200);
+
+    const portalRevokedRes = await postParticipantPortal(
+      new Request(`${TEST_APP_ORIGIN}/api/v1/public/participant/portal`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ email: portalEmail }),
+      })
+    );
+    expect(portalRevokedRes.status).toBe(401);
+
+    // Usuario inactivo con token activo -> también rechazado 401
+    const activeToken2 = await createSession(portalUser, { revocable: true });
+    await db.run("UPDATE users SET is_active = 0 WHERE id = ?", [portalUser.id]);
+    const portalInactiveRes = await postParticipantPortal(
+      new Request(`${TEST_APP_ORIGIN}/api/v1/public/participant/portal`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${activeToken2}`,
+        },
+        body: JSON.stringify({ email: portalEmail }),
+      })
+    );
+    expect(portalInactiveRes.status).toBe(401);
+
+    // HIGH-2: /campus con ENABLE_DAOM_ID_SSO=true pero sin DAOM_ID_SSO_CLIENT_SECRET cae limpio a /login?redirect=/campus (JAMÁS 503)
+    mockNextCookies.clear();
+    process.env.ENABLE_DAOM_ID_SSO = "true";
+    process.env.DAOM_ID_SSO_CLIENT_SECRET = "";
+    await expect(CampusPage()).rejects.toThrow("NEXT_REDIRECT:/login?redirect=/campus");
+
+    // Cuando DAOM_ID_SSO_CLIENT_SECRET SÍ está configurado y no hay daom_sso_checked -> redirige a silent SSO
+    process.env.DAOM_ID_SSO_CLIENT_SECRET = TEST_CLIENT_SECRET;
+    await expect(CampusPage()).rejects.toThrow(
+      "NEXT_REDIRECT:/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus"
+    );
+
+    // MEDIUM-3: logout_token sin typ="logout+jwt" rechazado (400)
+    const noTypLogoutJwt = await signBrokerLogoutToken({
+      jti: `jti-notyp-${Date.now()}`,
+      sub: portalSub,
+      sid: portalSsoSid,
+      typ: null,
+    });
+    const noTypRes = await postBackchannelLogout(
+      new NextRequest(`${TEST_APP_ORIGIN}/api/auth/daom-id/sso/backchannel-logout`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: `logout_token=${encodeURIComponent(noTypLogoutJwt)}`,
+      })
+    );
+    expect(noTypRes.status).toBe(400);
+    expect((await noTypRes.json()).error).toBe("SSO_LOGOUT_TOKEN_INVALID_TYP");
+
+    // MEDIUM-3: token con typ="logout+jwt" rechazado como id_token (401)
+    const startedTyp = await startSsoFlow("returnTo=%2Fcampus");
+    mockBrokerEndpoints({
+      sub: "sub-typ-confusion",
+      sid: "sid-typ-confusion",
+      idTokenBuilder: async () =>
+        signBrokerIdToken({
+          sub: "sub-typ-confusion",
+          sid: "sid-typ-confusion",
+          email: "typ@daom.test",
+          name: "Type Confusion",
+          nonce: startedTyp.nonce,
+          typ: "logout+jwt",
+        }),
+    });
+    const typConfusionRes = await getSsoCallback(
+      new NextRequest(
+        `${TEST_APP_ORIGIN}/api/auth/daom-id/sso/callback?code=code-typ&state=${encodeURIComponent(startedTyp.state)}`,
+        { headers: { cookie: startedTyp.txCookiePair } }
+      )
+    );
+    expect(typConfusionRes.status).toBe(401);
+    expect((await typConfusionRes.json()).error).toBe("SSO_ID_TOKEN_FORBIDDEN_TYP");
+  });
+
+  it("9. Hardening Audit (MEDIUM-4, MEDIUM-8, MEDIUM-9, LOW-10): CSRF/Content-Type en /sso/link, revocación de sid previo en active_session, S2S logout y cookie malformada", async () => {
+    const email = `audit.link.${Date.now()}@daom.test`;
+    const daomSub = `daom-sub-audit-${Date.now()}`;
+    const daomSsoSid = `broker-sid-audit-${Date.now()}`;
+
+    const googleHistUser = await createUserWithIdentity({
+      email,
+      fullName: "Histórico Google Audit",
+      role: "PARTICIPANT",
+      provider: "google",
+      providerSubject: `google-audit-sub-${Date.now()}`,
+      providerEmail: email,
+    });
+    createdUserIds.push(googleHistUser.id);
+
+    const started = await startSsoFlow("returnTo=%2Fcampus");
+    mockBrokerEndpoints({
+      sub: daomSub,
+      sid: daomSsoSid,
+      idTokenBuilder: async () =>
+        signBrokerIdToken({
+          sub: daomSub,
+          sid: daomSsoSid,
+          email,
+          name: "Histórico Google Audit",
+          nonce: started.nonce,
+        }),
+    });
+    const cbRes = await getSsoCallback(
+      new NextRequest(
+        `${TEST_APP_ORIGIN}/api/auth/daom-id/sso/callback?code=code-audit&state=${encodeURIComponent(started.state)}`,
+        { headers: { cookie: started.txCookiePair } }
+      )
+    );
+    expect(cbRes.status).toBe(302);
+    const pendingPair = getCookiePair(cbRes, DAOM_SSO_PENDING_LINK_COOKIE);
+
+    // MEDIUM-8: GET /sso/link expone hasGoogleIdentity = true
+    const infoRes = await getSsoLink(
+      new NextRequest(`${TEST_APP_ORIGIN}/api/auth/daom-id/sso/link`, {
+        headers: { cookie: pendingPair },
+      })
+    );
+    const infoData = await infoRes.json();
+    expect(infoData.pending).toBe(true);
+    expect(infoData.hasGoogleIdentity).toBe(true);
+
+    // MEDIUM-4: Cross-origin Origin -> 403
+    const badOriginRes = await postSsoLink(
+      new NextRequest(`${TEST_APP_ORIGIN}/api/auth/daom-id/sso/link`, {
+        method: "POST",
+        headers: {
+          origin: "https://evil.example",
+          "content-type": "application/json",
+          cookie: pendingPair,
+        },
+        body: JSON.stringify({ explicitConsent: true }),
+      })
+    );
+    expect(badOriginRes.status).toBe(403);
+
+    // MEDIUM-4: Non-JSON Content-Type -> 415
+    const badCtRes = await postSsoLink(
+      new NextRequest(`${TEST_APP_ORIGIN}/api/auth/daom-id/sso/link`, {
+        method: "POST",
+        headers: {
+          origin: TEST_APP_ORIGIN,
+          "content-type": "text/plain",
+          cookie: pendingPair,
+        },
+        body: "explicitConsent=true",
+      })
+    );
+    expect(badCtRes.status).toBe(415);
+
+    // MEDIUM-4: active_session upgrade revoca el sid local previo inmediatamente
+    const priorLocalToken = await createSession(googleHistUser, { revocable: true });
+    expect(
+      await getCurrentSession(
+        new Request(`${TEST_APP_ORIGIN}/campus`, {
+          headers: { cookie: `${SESSION_COOKIE_NAME}=${priorLocalToken}` },
+        })
+      )
+    ).not.toBeNull();
+
+    const linkOkRes = await postSsoLink(
+      new NextRequest(`${TEST_APP_ORIGIN}/api/auth/daom-id/sso/link`, {
+        method: "POST",
+        headers: {
+          origin: TEST_APP_ORIGIN,
+          "content-type": "application/json",
+          cookie: `${pendingPair}; ${SESSION_COOKIE_NAME}=${priorLocalToken}`,
+        },
+        body: JSON.stringify({ explicitConsent: true }),
+      })
+    );
+    expect(linkOkRes.status).toBe(200);
+
+    // Sesión local previa revocada!
+    expect(
+      await getCurrentSession(
+        new Request(`${TEST_APP_ORIGIN}/campus`, {
+          headers: { cookie: `${SESSION_COOKIE_NAME}=${priorLocalToken}` },
+        })
+      )
+    ).toBeNull();
+
+    // Nueva sesión SSO-bound activa!
+    const newSsoSessionPair = getCookiePair(linkOkRes, SESSION_COOKIE_NAME);
+    const newSession = await getCurrentSession(
+      new Request(`${TEST_APP_ORIGIN}/campus`, { headers: { cookie: newSsoSessionPair } })
+    );
+    expect(newSession?.ssoSid).toBe(daomSsoSid);
+
+    // MEDIUM-9: POST /api/auth/logout dispara llamada server-to-server POST ${issuer}/logout con client_id/client_secret/sid
+    const broker = mockBrokerEndpoints({});
+    const logoutRes = await postLogout(
+      new Request(`${TEST_APP_ORIGIN}/api/auth/logout`, {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          cookie: newSsoSessionPair,
+        },
+      })
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(broker.getS2sLogoutCalls()).toEqual([
+      {
+        client_id: TEST_CLIENT_ID,
+        client_secret: TEST_CLIENT_SECRET,
+        sid: daomSsoSid,
+      },
+    ]);
+
+    // LOW-10: Cookie con percent-encoding malformado NO tira 500 en /api/auth/logout y limpia todas las cookies
+    const malformedCookieRes = await postLogout(
+      new Request(`${TEST_APP_ORIGIN}/api/auth/logout`, {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          cookie: `${SESSION_COOKIE_NAME}=%E0%A4%A; daom_learning_daom_id_token=%ZZ`,
+        },
+      })
+    );
+    expect(malformedCookieRes.status).toBe(200);
+    assertAllCookiesHostOnly(malformedCookieRes);
+    expect(getCookiePair(malformedCookieRes, SESSION_COOKIE_NAME)).toBe(`${SESSION_COOKIE_NAME}=`);
   });
 });

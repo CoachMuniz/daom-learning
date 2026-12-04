@@ -647,6 +647,11 @@ export async function consumeSsoJti(jti: string, expiresAt: string): Promise<boo
   const db = getDatabase();
   const nowIso = new Date().toISOString();
 
+  // Purga oportunista de JTIs expirados para evitar crecimiento ilimitado de la tabla
+  try {
+    await db.run(`DELETE FROM daom_sso_consumed_jtis WHERE expires_at < ?`, [nowIso]);
+  } catch {}
+
   if (db.isPostgres()) {
     const res = await db.run(
       `INSERT INTO daom_sso_consumed_jtis (jti, expires_at, consumed_at)

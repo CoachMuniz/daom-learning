@@ -50,8 +50,32 @@ function readRuntimeVar(name: string): string {
 }
 
 function getSigningSecret(): Uint8Array {
-  const secret = readRuntimeVar("JWT_SECRET") || DEFAULT_JWT_SECRET;
-  return new TextEncoder().encode(secret);
+  const configured = readRuntimeVar("JWT_SECRET");
+  const isProd = process.env.NODE_ENV === "production" && process.env.VITEST !== "true";
+  if (isProd) {
+    if (!configured || configured.length < 32) {
+      throw new Error("JWT_SECRET_MISSING_OR_TOO_SHORT_IN_PRODUCTION");
+    }
+    return new TextEncoder().encode(configured);
+  }
+  return new TextEncoder().encode(configured || DEFAULT_JWT_SECRET);
+}
+
+const DEFAULT_OUTBOUND_TIMEOUT_MS = 4500;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_OUTBOUND_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function isDaomIdSsoEnabled(): boolean {
@@ -374,10 +398,15 @@ async function fetchJwksKeys(
   }
 
   const httpFetch = opts.fetchImpl || fetch;
-  const res = await httpFetch(jwksUrl, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-  });
+  const res = await fetchWithTimeout(
+    jwksUrl,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    },
+    DEFAULT_OUTBOUND_TIMEOUT_MS,
+    httpFetch
+  );
   if (!res.ok) {
     throw new Error(`JWKS_FETCH_FAILED_${res.status}`);
   }
@@ -615,7 +644,8 @@ export async function verifySsoEs256Jwt(params: {
     return verified;
   }
 
-  const { payload } = verified;
+  const { header, payload } = verified;
+  const headerTyp = String(header.typ || "").trim().toLowerCase();
 
   if (String(payload.iss || "").replace(/\/+$/, "") !== normalizedIssuer) {
     return { ok: false, error: "SSO_JWT_INVALID_ISS" };
@@ -626,6 +656,10 @@ export async function verifySsoEs256Jwt(params: {
   }
 
   if (params.expectedType === "id_token") {
+    if (headerTyp === "logout+jwt") {
+      return { ok: false, error: "SSO_ID_TOKEN_FORBIDDEN_TYP" };
+    }
+
     const tokenNonce = typeof payload.nonce === "string" ? payload.nonce.trim() : "";
     const expectedNonce = String(params.expectedNonce || "").trim();
     if (!expectedNonce || !tokenNonce || !timingSafeEqualStr(tokenNonce, expectedNonce)) {
@@ -666,6 +700,10 @@ export async function verifySsoEs256Jwt(params: {
   }
 
   // OIDC Back-Channel Logout 1.0 (`logout_token`)
+  if (headerTyp !== "logout+jwt") {
+    return { ok: false, error: "SSO_LOGOUT_TOKEN_INVALID_TYP" };
+  }
+
   if (payload.nonce !== undefined) {
     return { ok: false, error: "SSO_LOGOUT_TOKEN_MUST_NOT_CONTAIN_NONCE" };
   }
@@ -726,21 +764,26 @@ export async function exchangeSsoAuthorizationCode(params: {
 }): Promise<{ ok: true; data: SsoTokenResponse } | { ok: false; statusCode: number; error: string }> {
   const httpFetch = params.fetchImpl || fetch;
   try {
-    const res = await httpFetch(params.tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
+    const res = await fetchWithTimeout(
+      params.tokenUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          grant_type: "authorization_code",
+          code: params.code,
+          redirect_uri: params.redirectUri,
+          client_id: params.clientId,
+          client_secret: params.clientSecret,
+          code_verifier: params.codeVerifier,
+        }),
       },
-      body: JSON.stringify({
-        grant_type: "authorization_code",
-        code: params.code,
-        redirect_uri: params.redirectUri,
-        client_id: params.clientId,
-        client_secret: params.clientSecret,
-        code_verifier: params.codeVerifier,
-      }),
-    });
+      DEFAULT_OUTBOUND_TIMEOUT_MS,
+      httpFetch
+    );
 
     const data = (await res.json().catch(() => ({}))) as any;
     if (!res.ok || !data?.id_token) {
@@ -780,23 +823,62 @@ export async function introspectSsoSession(params: {
 }): Promise<{ active: boolean }> {
   const httpFetch = params.fetchImpl || fetch;
   try {
-    const res = await httpFetch(params.introspectUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
+    const res = await fetchWithTimeout(
+      params.introspectUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          client_id: params.clientId,
+          client_secret: params.clientSecret,
+          sid: params.sid,
+          sub: params.sub,
+        }),
       },
-      body: JSON.stringify({
-        client_id: params.clientId,
-        client_secret: params.clientSecret,
-        sid: params.sid,
-        sub: params.sub,
-      }),
-    });
+      DEFAULT_OUTBOUND_TIMEOUT_MS,
+      httpFetch
+    );
     if (!res.ok) return { active: false };
     const data = (await res.json().catch(() => ({}))) as { active?: unknown };
     return { active: data?.active === true };
   } catch {
     return { active: false };
+  }
+}
+
+export async function revokeSsoBrokerSession(params: {
+  logoutUrl: string;
+  clientId: string;
+  clientSecret: string;
+  sid: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  if (!params.clientSecret || !params.sid) return false;
+  const httpFetch = params.fetchImpl || fetch;
+  try {
+    const res = await fetchWithTimeout(
+      params.logoutUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          client_id: params.clientId,
+          client_secret: params.clientSecret,
+          sid: params.sid,
+        }),
+      },
+      params.timeoutMs ?? 3500,
+      httpFetch
+    );
+    return res.ok || res.status === 204;
+  } catch {
+    return false;
   }
 }

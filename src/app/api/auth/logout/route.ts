@@ -15,9 +15,9 @@ import {
   SSO_NO_STORE_HEADERS,
   buildDaomIdSsoLogoutUrl,
   clearHostOnlyCookie,
-  isDaomIdSsoEnabled,
+  getDaomIdSsoConfig,
+  revokeSsoBrokerSession,
 } from "@/lib/auth/daom-id-sso";
-import { revokeUserSessionBySid } from "@/lib/db/repository";
 
 function readCookieFromRequest(request: Request | undefined, name: string): string | null {
   const raw = request?.headers?.get("cookie") || "";
@@ -25,7 +25,12 @@ function readCookieFromRequest(request: Request | undefined, name: string): stri
     for (const part of raw.split(";")) {
       const idx = part.indexOf("=");
       if (idx > 0 && part.slice(0, idx).trim() === name) {
-        return decodeURIComponent(part.slice(idx + 1).trim());
+        const value = part.slice(idx + 1).trim();
+        try {
+          return decodeURIComponent(value);
+        } catch {
+          return value;
+        }
       }
     }
   }
@@ -47,12 +52,19 @@ function clearAllAuthCookies(res: NextResponse): NextResponse {
 }
 
 export async function POST(request: Request) {
+  const ssoCfg = getDaomIdSsoConfig(request);
   const sessionToken = readCookieFromRequest(request, SESSION_COOKIE_NAME);
-  if (sessionToken) {
-    const payload = await verifySessionToken(sessionToken);
-    if (payload?.sid) {
-      await revokeUserSessionBySid(payload.sid);
-    }
+  const sessionPayload = sessionToken ? await verifySessionToken(sessionToken) : null;
+
+  // Fallback server-to-server acotado (3500ms) para revocación en Broker SSO cuando hay `ssoSid`
+  if (ssoCfg.enabled && ssoCfg.clientSecret && sessionPayload?.ssoSid) {
+    await revokeSsoBrokerSession({
+      logoutUrl: ssoCfg.logoutUrl,
+      clientId: ssoCfg.clientId,
+      clientSecret: ssoCfg.clientSecret,
+      sid: sessionPayload.ssoSid,
+      timeoutMs: 3500,
+    });
   }
 
   const daomIdToken = readCookieFromRequest(request, DAOM_ID_ACCESS_COOKIE);
@@ -60,14 +72,14 @@ export async function POST(request: Request) {
     await revokeDaomIdGlobalSession(daomIdToken);
   }
 
+  // `destroySession(request)` revoca el `sid` local en `user_sessions` y limpia la cookie de sesión
   await destroySession(request);
 
   const accept = request?.headers?.get("accept") || "";
   const contentType = request?.headers?.get("content-type") || "";
   const isHtmlFormSubmit =
     accept.includes("text/html") && !contentType.includes("application/json");
-  const ssoEnabled = isDaomIdSsoEnabled();
-  const globalLogoutUrl = ssoEnabled ? buildDaomIdSsoLogoutUrl(request) : null;
+  const globalLogoutUrl = ssoCfg.enabled ? buildDaomIdSsoLogoutUrl(request) : null;
 
   if (isHtmlFormSubmit && request) {
     const targetUrl = globalLogoutUrl || resolveSafeRedirectUrl("/login", request);

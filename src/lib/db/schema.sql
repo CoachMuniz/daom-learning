@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS user_auth_identities (
 CREATE INDEX IF NOT EXISTS idx_user_auth_identities_user_id ON user_auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_auth_identities_provider_subject ON user_auth_identities(provider, provider_subject);
 CREATE INDEX IF NOT EXISTS idx_user_auth_identities_provider_email ON user_auth_identities(provider, provider_email);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_auth_identities_user_provider ON user_auth_identities(user_id, provider);
 
 -- 3. Perfiles de Usuario
 CREATE TABLE IF NOT EXISTS profiles (
