@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS user_auth_identities (
 CREATE INDEX IF NOT EXISTS idx_user_auth_identities_user_id ON user_auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_auth_identities_provider_subject ON user_auth_identities(provider, provider_subject);
 CREATE INDEX IF NOT EXISTS idx_user_auth_identities_provider_email ON user_auth_identities(provider, provider_email);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_auth_identities_user_provider ON user_auth_identities(user_id, provider);
 
 -- 3. Perfiles de Usuario
 CREATE TABLE IF NOT EXISTS profiles (
@@ -524,3 +525,29 @@ CREATE TABLE IF NOT EXISTS encuentro_recoveries (
 
 CREATE INDEX IF NOT EXISTS idx_recoveries_target ON encuentro_recoveries(target_encuentro_id);
 CREATE INDEX IF NOT EXISTS idx_recoveries_user ON encuentro_recoveries(user_id);
+
+-- ==============================================================================
+-- 25. Sesiones Revocables y Anti-Replay SSO (H022 DAOM ID SSO Bidireccional)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  sid TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  daom_id_sub TEXT,
+  sso_sid TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_daom_sub ON user_sessions(daom_id_sub);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_sso_sid ON user_sessions(sso_sid);
+
+CREATE TABLE IF NOT EXISTS daom_sso_consumed_jtis (
+  jti TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_daom_sso_consumed_jtis_expires ON daom_sso_consumed_jtis(expires_at);

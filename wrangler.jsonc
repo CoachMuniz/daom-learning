@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "daom-learning",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "d1_databases": [
+    {
+      "binding": "daom_learning_db",
+      "database_name": "daom-learning-db",
+      "database_id": "62b0306a-6a70-4c06-a847-acec629404ee"
+    }
+  ],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "NODE_ENV": "production",
+    "APP_URL": "https://learning.daom-weightlifting.com",
+    "NEXT_PUBLIC_APP_URL": "https://learning.daom-weightlifting.com",
+    "GOOGLE_SHEET_ID": "1LlUzvMbEoJ4-ATmecOCyRBgy19Hrib4cdkpyLaspjI4",
+    "TIMEZONE": "America/Argentina/Buenos_Aires",
+    "CANARY_PROJECT": "DAOM-FORMACION-SHEET-01",
+    "EMAIL_FROM": "DAOM Learning <onboarding@resend.dev>",
+    "STORAGE_PROVIDER": "memory",
+    "ENABLE_DAOM_ID_AUTH": "false",
+    "ENABLE_DAOM_ID_SSO": "false",
+    "DAOM_ID_SSO_ISSUER": "https://www.daom-weightlifting.com/api/v1/auth/daom-id/sso",
+    "DAOM_ID_SSO_CLIENT_ID": "daom-learning"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "workers_dev": true
+}

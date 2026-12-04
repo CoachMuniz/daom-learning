@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || (session.role !== "ADMIN" && session.role !== "STAFF")) {
@@ -20,7 +20,7 @@ export async function GET(
   }
 
   try {
-    const training = await getTrainingById(params.id, true);
+    const training = await getTrainingById((await params).id, true);
     if (!training) {
       return NextResponse.json({ error: "NOT_FOUND", message: "Capacitación no encontrada." }, { status: 404 });
     }
@@ -37,7 +37,7 @@ export async function GET(
 
 export async function DELETE(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || session.role !== "ADMIN") {
@@ -48,7 +48,7 @@ export async function DELETE(
   }
 
   try {
-    const result = await deleteTrainingAdmin(params.id);
+    const result = await deleteTrainingAdmin((await params).id);
     if (!result.success) {
       return NextResponse.json(
         { error: "OPERATION_FAILED", message: result.reason, canary: "DAOM-FORMACION-SHEET-01" },

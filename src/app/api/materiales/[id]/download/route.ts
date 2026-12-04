@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session) {
@@ -33,7 +33,7 @@ export async function GET(
     );
   }
 
-  const assetId = params.id;
+  const assetId = (await params).id;
   const entitlement = await verifyMaterialAccess(session.userId, assetId);
 
   if (!entitlement) {

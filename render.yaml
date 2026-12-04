@@ -43,6 +43,14 @@ services:
         sync: false
       - key: EMAIL_FROM
         value: DAOM Learning <onboarding@resend.dev>
+      - key: ENABLE_DAOM_ID_SSO
+        value: "false"
+      - key: DAOM_ID_SSO_ISSUER
+        value: https://www.daom-weightlifting.com/api/v1/auth/daom-id/sso
+      - key: DAOM_ID_SSO_CLIENT_ID
+        value: daom-learning
+      - key: DAOM_ID_SSO_CLIENT_SECRET
+        sync: false
 
 databases:
   - name: daom-learning-db

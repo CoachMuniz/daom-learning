@@ -26,13 +26,13 @@ import type { Metadata } from "next";
 export const revalidate = 60;
 
 interface TrainingDetailPageProps {
-  params: {
+  params: Promise<{
     id: string;
-  };
+  }>;
 }
 
 export async function generateMetadata({ params }: TrainingDetailPageProps): Promise<Metadata> {
-  const training = await getTrainingById(params.id, false);
+  const training = await getTrainingById((await params).id, false);
   if (!training) {
     return { title: "Capacitación no encontrada" };
   }
@@ -44,7 +44,7 @@ export async function generateMetadata({ params }: TrainingDetailPageProps): Pro
 
 export default async function TrainingDetailPage({ params }: TrainingDetailPageProps) {
   // Solo se publican registros con estado_editorial = 'publicado' y verificacion = 'verificado'
-  const training = await getTrainingById(params.id, false);
+  const training = await getTrainingById((await params).id, false);
 
   if (!training) {
     notFound();

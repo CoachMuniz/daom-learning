@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || (session.role !== "ADMIN" && session.role !== "STAFF")) {
@@ -26,7 +26,7 @@ export async function GET(
   }
 
   try {
-    const { id } = params;
+    const { id } = await params;
     const enrollment = await getEnrollmentById(id);
     if (!enrollment) {
       return NextResponse.json(
@@ -56,7 +56,7 @@ export async function GET(
 
 export async function PATCH(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || session.role !== "ADMIN") {
@@ -68,7 +68,7 @@ export async function PATCH(
 
   try {
     const body = await request.json();
-    const updated = await updateEnrollmentAdmin(params.id, {
+    const updated = await updateEnrollmentAdmin((await params).id, {
       modalityId: body.modalityId,
       status: body.status,
       notes: body.notes,
@@ -91,7 +91,7 @@ export async function PATCH(
 
 export async function DELETE(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || session.role !== "ADMIN") {
@@ -102,7 +102,7 @@ export async function DELETE(
   }
 
   try {
-    const result = await deleteEnrollmentAdmin(params.id);
+    const result = await deleteEnrollmentAdmin((await params).id);
     if (!result.success) {
       return NextResponse.json(
         { error: "OPERATION_FAILED", message: result.reason, canary: "DAOM-FORMACION-SHEET-01" },

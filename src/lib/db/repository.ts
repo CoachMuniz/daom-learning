@@ -5,6 +5,7 @@
  * Separa estrictamente datos editoriales (Google Sheets) de datos operativos (PostgreSQL/SQLite).
  */
 
+import { randomUUID } from "node:crypto";
 import { getDatabase } from "./client";
 import type {
   Training,
@@ -66,11 +67,22 @@ export async function getPublishedTrainings(filters?: {
 
   const rows = await db.query<Training>(sql, params);
 
-  // Hidratar docentes para cada capacitación
-  for (const training of rows) {
-    training.docentes = await getInstructorsForTraining(training.capacitacion_id);
-    training.ediciones = await getPublishedEditionsForTraining(training.capacitacion_id);
-  }
+  // Hidratar en paralelo para rendimiento óptimo en serverless/D1
+  await Promise.all(
+    rows.map(async (training) => {
+      try {
+        const [docentes, ediciones] = await Promise.all([
+          getInstructorsForTraining(training.capacitacion_id),
+          getPublishedEditionsForTraining(training.capacitacion_id),
+        ]);
+        training.docentes = docentes;
+        training.ediciones = ediciones;
+      } catch {
+        training.docentes = [];
+        training.ediciones = [];
+      }
+    })
+  );
 
   return rows;
 }
@@ -428,6 +440,19 @@ export async function findIdentityByProvider(
   );
 }
 
+export const findUserIdentity = findIdentityByProvider;
+
+export async function findIdentityByUserAndProvider(
+  userId: string,
+  provider: string
+): Promise<UserAuthIdentity | null> {
+  const db = getDatabase();
+  return await db.get<UserAuthIdentity>(
+    `SELECT * FROM user_auth_identities WHERE user_id = ? AND provider = ? LIMIT 1`,
+    [userId, provider]
+  );
+}
+
 export async function findIdentitiesByUserId(userId: string): Promise<UserAuthIdentity[]> {
   const db = getDatabase();
   return await db.query<UserAuthIdentity>(
@@ -504,6 +529,156 @@ export async function unlinkUserIdentity(userId: string, provider: string): Prom
     [userId, provider]
   );
   return res.changes > 0;
+}
+
+// ==============================================================================
+// 3.1 Sesiones Revocables y Anti-Replay SSO (H022 DAOM ID SSO)
+// ==============================================================================
+
+export interface UserSessionRecord {
+  sid: string;
+  user_id: string;
+  daom_id_sub: string | null;
+  sso_sid: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export async function createUserSession(data: {
+  sid?: string;
+  userId: string;
+  daomIdSub?: string | null;
+  ssoSid?: string | null;
+  ttlSeconds?: number;
+  expiresAt?: string;
+}): Promise<UserSessionRecord> {
+  const db = getDatabase();
+  const sid = data.sid?.trim() || `SES-${randomUUID()}`;
+  const createdAt = new Date().toISOString();
+  const ttlMs = (data.ttlSeconds ?? 60 * 60 * 24 * 7) * 1000;
+  const expiresAt = data.expiresAt || new Date(Date.now() + ttlMs).toISOString();
+  const daomIdSub = data.daomIdSub ? data.daomIdSub.trim() : null;
+  const ssoSid = data.ssoSid ? data.ssoSid.trim() : null;
+
+  await db.run(
+    `INSERT INTO user_sessions (sid, user_id, daom_id_sub, sso_sid, created_at, expires_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+    [sid, data.userId, daomIdSub, ssoSid, createdAt, expiresAt]
+  );
+
+  return {
+    sid,
+    user_id: data.userId,
+    daom_id_sub: daomIdSub,
+    sso_sid: ssoSid,
+    created_at: createdAt,
+    expires_at: expiresAt,
+    revoked_at: null,
+  };
+}
+
+export async function isUserSessionActive(sid: string): Promise<boolean> {
+  const cleanSid = String(sid || "").trim();
+  if (!cleanSid) return false;
+  const db = getDatabase();
+  const row = await db.get<{ sid: string; expires_at: string; revoked_at: string | null }>(
+    `SELECT sid, expires_at, revoked_at FROM user_sessions WHERE sid = ? LIMIT 1`,
+    [cleanSid]
+  );
+  if (!row) return false;
+  if (row.revoked_at) return false;
+  const expMs = Date.parse(row.expires_at);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    return false;
+  }
+  return true;
+}
+
+export async function revokeUserSessionBySid(sid: string): Promise<boolean> {
+  const cleanSid = String(sid || "").trim();
+  if (!cleanSid) return false;
+  const db = getDatabase();
+  const nowIso = new Date().toISOString();
+  const res = await db.run(
+    `UPDATE user_sessions SET revoked_at = ? WHERE sid = ? AND revoked_at IS NULL`,
+    [nowIso, cleanSid]
+  );
+  return res.changes > 0;
+}
+
+export async function revokeUserSessionsByDaomIdentity(
+  daomIdSub?: string | null,
+  ssoSid?: string | null
+): Promise<number> {
+  const cleanSub = daomIdSub ? String(daomIdSub).trim() : "";
+  const cleanSsoSid = ssoSid ? String(ssoSid).trim() : "";
+  if (!cleanSub && !cleanSsoSid) return 0;
+
+  const db = getDatabase();
+  const nowIso = new Date().toISOString();
+
+  if (cleanSub && cleanSsoSid) {
+    const res = await db.run(
+      `UPDATE user_sessions
+       SET revoked_at = ?
+       WHERE revoked_at IS NULL
+         AND ((daom_id_sub = ? AND sso_sid = ?) OR (daom_id_sub IS NULL AND sso_sid = ?))`,
+      [nowIso, cleanSub, cleanSsoSid, cleanSsoSid]
+    );
+    return res.changes;
+  }
+
+  if (cleanSub) {
+    const res = await db.run(
+      `UPDATE user_sessions
+       SET revoked_at = ?
+       WHERE revoked_at IS NULL
+         AND (
+           daom_id_sub = ?
+           OR user_id IN (
+             SELECT user_id FROM user_auth_identities WHERE provider = 'daom_id' AND provider_subject = ?
+           )
+         )`,
+      [nowIso, cleanSub, cleanSub]
+    );
+    return res.changes;
+  }
+
+  const res = await db.run(
+    `UPDATE user_sessions SET revoked_at = ? WHERE revoked_at IS NULL AND sso_sid = ?`,
+    [nowIso, cleanSsoSid]
+  );
+  return res.changes;
+}
+
+export async function consumeSsoJti(jti: string, expiresAt: string): Promise<boolean> {
+  const cleanJti = String(jti || "").trim();
+  if (!cleanJti) return false;
+  const db = getDatabase();
+  const nowIso = new Date().toISOString();
+
+  // Purga oportunista de JTIs expirados para evitar crecimiento ilimitado de la tabla
+  try {
+    await db.run(`DELETE FROM daom_sso_consumed_jtis WHERE expires_at < ?`, [nowIso]);
+  } catch {}
+
+  if (db.isPostgres()) {
+    const res = await db.run(
+      `INSERT INTO daom_sso_consumed_jtis (jti, expires_at, consumed_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (jti) DO NOTHING`,
+      [cleanJti, expiresAt, nowIso]
+    );
+    return res.changes === 1;
+  }
+
+  const res = await db.run(
+    `INSERT OR IGNORE INTO daom_sso_consumed_jtis (jti, expires_at, consumed_at)
+     VALUES (?, ?, ?)`,
+    [cleanJti, expiresAt, nowIso]
+  );
+  return res.changes === 1;
 }
 
 export async function createUser(data: {

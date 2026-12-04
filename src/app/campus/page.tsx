@@ -1,6 +1,8 @@
 import React from "react";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/session";
+import { DAOM_SSO_CHECKED_COOKIE, getDaomIdSsoConfig } from "@/lib/auth/daom-id-sso";
 import {
   getUserEnrollments,
   getUserMaterialEntitlements,
@@ -19,6 +21,14 @@ export const metadata = {
 export default async function CampusPage() {
   const user = await getCurrentUser();
   if (!user) {
+    const ssoCfg = getDaomIdSsoConfig();
+    if (ssoCfg.enabled && ssoCfg.clientSecret) {
+      const cookieStore = await cookies();
+      const ssoChecked = cookieStore.get(DAOM_SSO_CHECKED_COOKIE)?.value;
+      if (ssoChecked !== "1") {
+        redirect("/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus");
+      }
+    }
     redirect("/login?redirect=/campus");
   }
 
