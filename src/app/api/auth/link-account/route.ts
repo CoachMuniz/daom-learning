@@ -74,6 +74,8 @@ export async function POST(request: Request) {
       );
     }
 
+    const linkProvider = payload.provider === "daom_id" ? "daom_id" : "google";
+
     // 3. Verificar que la contraseña ingresada sea la correcta (Prueba segura de titularidad)
     const isPasswordValid =
       Boolean(user.password_hash && user.password_hash.trim().length > 0) &&
@@ -85,7 +87,7 @@ export async function POST(request: Request) {
         action: "AUTH_LINK_FAILED_BAD_PASSWORD",
         entityType: "user",
         entityId: user.id,
-        details: { email: user.email, provider: "google" },
+        details: { email: user.email, provider: linkProvider },
       });
 
       return NextResponse.json(
@@ -98,11 +100,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Vincular la identidad externa de Google de forma definitiva
+    // 4. Vincular la identidad externa (Google o DAOM ID) de forma definitiva
     try {
       await linkUserIdentity({
         userId: user.id,
-        provider: "google",
+        provider: linkProvider,
         providerSubject: payload.googleSub,
         providerEmail: payload.googleEmail,
       });
@@ -122,10 +124,10 @@ export async function POST(request: Request) {
 
     await recordAuditLog({
       userId: user.id,
-      action: "AUTH_LINK_GOOGLE_SUCCESS",
+      action: linkProvider === "daom_id" ? "AUTH_LINK_DAOM_ID_SUCCESS" : "AUTH_LINK_GOOGLE_SUCCESS",
       entityType: "user",
       entityId: user.id,
-      details: { email: user.email, role: user.role, sub: payload.googleSub },
+      details: { email: user.email, role: user.role, provider: linkProvider, sub: payload.googleSub },
     });
 
     // Si la intención era acceder al panel /admin pero el usuario vinculado es PARTICIPANT, denegar acceso a /admin

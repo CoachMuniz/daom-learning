@@ -255,6 +255,7 @@ export interface LinkingTokenPayload {
   googleEmail: string;
   fullName: string;
   redirectPath?: string;
+  provider?: "google" | "daom_id";
 }
 
 /**
@@ -262,7 +263,7 @@ export interface LinkingTokenPayload {
  * tras verificar las credenciales tradicionales (vigencia 15 min).
  */
 export async function createAccountLinkingToken(payload: LinkingTokenPayload): Promise<string> {
-  return await new SignJWT({ ...payload })
+  return await new SignJWT({ ...payload, provider: payload.provider || "google" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("15m")
@@ -284,6 +285,7 @@ export async function verifyAccountLinkingToken(token: string): Promise<LinkingT
       googleEmail: payload.googleEmail as string,
       fullName: (payload.fullName as string) || "",
       redirectPath: (payload.redirectPath as string) || "/participante",
+      provider: payload.provider === "daom_id" ? "daom_id" : "google",
     };
   } catch {
     return null;
