@@ -6,12 +6,13 @@ export const metadata = {
   description: "Canales oficiales de consulta, WhatsApp y formulario de atención de DAOM Learning.",
 };
 
-export default function ContactoPage({
+export default async function ContactoPage({
   searchParams,
 }: {
-  searchParams?: { enviado?: string };
+  searchParams?: Promise<{ enviado?: string }>;
 }) {
-  const isEnviado = searchParams?.enviado === "1";
+  const resolvedParams = searchParams ? await searchParams : {};
+  const isEnviado = resolvedParams?.enviado === "1";
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-16 space-y-12">

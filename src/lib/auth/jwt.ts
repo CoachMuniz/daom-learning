@@ -2,8 +2,19 @@ import { SignJWT, jwtVerify } from "jose";
 
 const DEFAULT_SECRET = "super_secret_jwt_key_at_least_32_characters_long_daom_2026";
 
+function readEnvVar(name: string): string | undefined {
+  try {
+    const cfContext = (globalThis as any)[Symbol.for("__cloudflare-context__")];
+    const cfEnv = cfContext?.env || (globalThis as any).env;
+    if (cfEnv && typeof cfEnv[name] === "string" && cfEnv[name].trim()) {
+      return cfEnv[name].trim();
+    }
+  } catch {}
+  return process.env[name];
+}
+
 function getJwtSecret(): Uint8Array {
-  const secret = process.env.JWT_SECRET || DEFAULT_SECRET;
+  const secret = readEnvVar("JWT_SECRET") || DEFAULT_SECRET;
   return new TextEncoder().encode(secret);
 }
 

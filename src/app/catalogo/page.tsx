@@ -8,15 +8,16 @@ import { EmptyState } from "@/components/EmptyState";
 export const revalidate = 60;
 
 interface CatalogoPageProps {
-  searchParams?: {
+  searchParams?: Promise<{
     tipo?: string;
     q?: string;
-  };
+  }>;
 }
 
 export default async function CatalogoPage({ searchParams }: CatalogoPageProps) {
-  const selectedTipo = searchParams?.tipo || "todos";
-  const searchQuery = searchParams?.q || "";
+  const resolvedSearchParams = searchParams ? await searchParams : {};
+  const selectedTipo = resolvedSearchParams?.tipo || "todos";
+  const searchQuery = resolvedSearchParams?.q || "";
 
   const allTrainings = await getPublishedTrainings({
     tipo: selectedTipo !== "todos" ? selectedTipo : undefined,

@@ -23,7 +23,8 @@ export default async function CampusPage() {
   if (!user) {
     const ssoCfg = getDaomIdSsoConfig();
     if (ssoCfg.enabled && ssoCfg.clientSecret) {
-      const ssoChecked = cookies().get(DAOM_SSO_CHECKED_COOKIE)?.value;
+      const cookieStore = await cookies();
+      const ssoChecked = cookieStore.get(DAOM_SSO_CHECKED_COOKIE)?.value;
       if (ssoChecked !== "1") {
         redirect("/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus");
       }

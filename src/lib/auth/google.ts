@@ -17,25 +17,36 @@ export const LEGACY_RENDER_URL = "https://daom-learning.onrender.com";
 
 const DEFAULT_SECRET = "super_secret_jwt_key_at_least_32_characters_long_daom_2026";
 
+function readEnvVar(name: string): string | undefined {
+  try {
+    const cfContext = (globalThis as any)[Symbol.for("__cloudflare-context__")];
+    const cfEnv = cfContext?.env || (globalThis as any).env;
+    if (cfEnv && typeof cfEnv[name] === "string" && cfEnv[name].trim()) {
+      return cfEnv[name].trim();
+    }
+  } catch {}
+  return process.env[name];
+}
+
 function getJwtSecret(): Uint8Array {
-  const secret = process.env.JWT_SECRET || DEFAULT_SECRET;
+  const secret = readEnvVar("JWT_SECRET") || DEFAULT_SECRET;
   return new TextEncoder().encode(secret);
 }
 
 function getOAuthSigningSecret(): string {
-  return process.env.JWT_SECRET || DEFAULT_SECRET;
+  return readEnvVar("JWT_SECRET") || DEFAULT_SECRET;
 }
 
 export function isGoogleOAuthConfigured(): boolean {
-  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  return Boolean(readEnvVar("GOOGLE_CLIENT_ID") && readEnvVar("GOOGLE_CLIENT_SECRET"));
 }
 
 export function getGoogleClientId(): string | undefined {
-  return process.env.GOOGLE_CLIENT_ID;
+  return readEnvVar("GOOGLE_CLIENT_ID");
 }
 
 function getGoogleClientSecret(): string | undefined {
-  return process.env.GOOGLE_CLIENT_SECRET;
+  return readEnvVar("GOOGLE_CLIENT_SECRET");
 }
 
 export function isLocalhost(host: string): boolean {
@@ -44,8 +55,9 @@ export function isLocalhost(host: string): boolean {
 }
 
 export function getPublicBaseUrl(request?: Request): string {
-  if (process.env.APP_URL) {
-    return process.env.APP_URL.replace(/\/+$/, "");
+  const configuredAppUrl = readEnvVar("APP_URL");
+  if (configuredAppUrl) {
+    return configuredAppUrl.replace(/\/+$/, "");
   }
 
   if (request) {

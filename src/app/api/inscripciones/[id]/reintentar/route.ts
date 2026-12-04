@@ -13,10 +13,10 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
-  const enrollmentId = params.id;
+  const enrollmentId = (await params).id;
 
   const siteUrl =
     process.env.NEXT_PUBLIC_APP_URL ||

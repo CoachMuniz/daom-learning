@@ -73,7 +73,7 @@ export async function createSession(
   });
 
   try {
-    const cookieStore = cookies();
+    const cookieStore = await cookies();
     cookieStore.set(SESSION_COOKIE_NAME, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -100,7 +100,7 @@ export async function getCurrentSession(request?: Request): Promise<SessionPaylo
   try {
     let token = readCookieFromRequestHeader(request, SESSION_COOKIE_NAME);
     if (!token) {
-      const cookieStore = cookies();
+      const cookieStore = await cookies();
       token = cookieStore.get(SESSION_COOKIE_NAME)?.value || null;
     }
     if (!token) return null;
@@ -123,7 +123,8 @@ export async function destroySession(request?: Request): Promise<void> {
     let token = readCookieFromRequestHeader(request, SESSION_COOKIE_NAME);
     if (!token) {
       try {
-        token = cookies().get(SESSION_COOKIE_NAME)?.value || null;
+        const cookieStore = await cookies();
+        token = cookieStore.get(SESSION_COOKIE_NAME)?.value || null;
       } catch {}
     }
     if (token) {
@@ -135,7 +136,7 @@ export async function destroySession(request?: Request): Promise<void> {
   } catch {}
 
   try {
-    const cookieStore = cookies();
+    const cookieStore = await cookies();
     cookieStore.delete(SESSION_COOKIE_NAME);
   } catch {}
 }

@@ -67,11 +67,22 @@ export async function getPublishedTrainings(filters?: {
 
   const rows = await db.query<Training>(sql, params);
 
-  // Hidratar docentes para cada capacitación
-  for (const training of rows) {
-    training.docentes = await getInstructorsForTraining(training.capacitacion_id);
-    training.ediciones = await getPublishedEditionsForTraining(training.capacitacion_id);
-  }
+  // Hidratar en paralelo para rendimiento óptimo en serverless/D1
+  await Promise.all(
+    rows.map(async (training) => {
+      try {
+        const [docentes, ediciones] = await Promise.all([
+          getInstructorsForTraining(training.capacitacion_id),
+          getPublishedEditionsForTraining(training.capacitacion_id),
+        ]);
+        training.docentes = docentes;
+        training.ediciones = ediciones;
+      } catch {
+        training.docentes = [];
+        training.ediciones = [];
+      }
+    })
+  );
 
   return rows;
 }

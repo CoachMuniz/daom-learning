@@ -5,10 +5,10 @@ export const dynamic = "force-dynamic";
 
 export async function GET(
   request: Request,
-  { params }: { params: { slug: string } }
+  { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
-    const slug = params.slug;
+    const slug = (await params).slug;
     if (!slug) {
       return NextResponse.json(
         { success: false, error: "BAD_REQUEST", message: "Slug o ID no proporcionado" },

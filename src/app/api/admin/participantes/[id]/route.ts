@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || (session.role !== "ADMIN" && session.role !== "STAFF")) {
@@ -21,7 +21,7 @@ export async function GET(
   }
 
   try {
-    const user = await findUserById(params.id);
+    const user = await findUserById((await params).id);
     if (!user) {
       return NextResponse.json({ error: "NOT_FOUND", message: "Participante no encontrado." }, { status: 404 });
     }
@@ -48,7 +48,7 @@ export async function GET(
 
 export async function PATCH(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || session.role !== "ADMIN") {
@@ -60,7 +60,7 @@ export async function PATCH(
 
   try {
     const body = await request.json();
-    const updated = await updateParticipantAdmin(params.id, {
+    const updated = await updateParticipantAdmin((await params).id, {
       fullName: body.fullName,
       phone: body.phone,
       documentId: body.documentId,
@@ -84,7 +84,7 @@ export async function PATCH(
 
 export async function DELETE(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getCurrentSession();
   if (!session || session.role !== "ADMIN") {
@@ -95,7 +95,7 @@ export async function DELETE(
   }
 
   try {
-    const result = await deleteParticipantAdmin(params.id);
+    const result = await deleteParticipantAdmin((await params).id);
     if (!result.success) {
       return NextResponse.json(
         { error: "OPERATION_FAILED", message: result.reason, canary: "DAOM-FORMACION-SHEET-01" },

@@ -500,9 +500,62 @@ class SqliteDatabase implements IDatabase {
   }
 }
 
+class CloudflareD1Database implements IDatabase {
+  private d1: any;
+
+  constructor(d1Binding: any) {
+    this.d1 = d1Binding;
+  }
+
+  isPostgres(): boolean {
+    return false;
+  }
+
+  async query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+    const stmt = this.d1.prepare(sql).bind(...params);
+    const result = await stmt.all();
+    return (result.results || []) as T[];
+  }
+
+  async get<T = any>(sql: string, params: any[] = []): Promise<T | null> {
+    const stmt = this.d1.prepare(sql).bind(...params);
+    const result = await stmt.first();
+    return (result as T) ?? null;
+  }
+
+  async run(sql: string, params: any[] = []): Promise<{ changes: number }> {
+    const stmt = this.d1.prepare(sql).bind(...params);
+    const result = await stmt.run();
+    return { changes: Number(result.meta?.changes ?? 0) };
+  }
+
+  async exec(sql: string): Promise<void> {
+    const statements = sql
+      .split(";")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !s.startsWith("--"));
+    for (const stmt of statements) {
+      await this.d1.prepare(stmt).run();
+    }
+  }
+
+  async close(): Promise<void> {}
+}
+
 let dbInstance: IDatabase | null = null;
 
 export function getDatabase(): IDatabase {
+  // En Cloudflare Workers, el binding D1 está asociado al request context y NO debe
+  // cachearse entre invocaciones/isolates; resolverlo siempre primero antes que DATABASE_URL.
+  try {
+    const cfContext = (globalThis as any)[Symbol.for("__cloudflare-context__")];
+    const env = cfContext?.env || (globalThis as any).env;
+    const d1Binding = env?.daom_learning_db || (globalThis as any).daom_learning_db;
+    if (d1Binding && typeof d1Binding.prepare === "function") {
+      return new CloudflareD1Database(d1Binding);
+    }
+  } catch {}
+
   if (dbInstance) {
     return dbInstance;
   }

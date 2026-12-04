@@ -19,7 +19,7 @@ import {
   revokeSsoBrokerSession,
 } from "@/lib/auth/daom-id-sso";
 
-function readCookieFromRequest(request: Request | undefined, name: string): string | null {
+async function readCookieFromRequest(request: Request | undefined, name: string): Promise<string | null> {
   const raw = request?.headers?.get("cookie") || "";
   if (raw) {
     for (const part of raw.split(";")) {
@@ -35,7 +35,8 @@ function readCookieFromRequest(request: Request | undefined, name: string): stri
     }
   }
   try {
-    return cookies().get(name)?.value || null;
+    const cookieStore = await cookies();
+    return cookieStore.get(name)?.value || null;
   } catch {
     return null;
   }
@@ -53,7 +54,7 @@ function clearAllAuthCookies(res: NextResponse): NextResponse {
 
 export async function POST(request: Request) {
   const ssoCfg = getDaomIdSsoConfig(request);
-  const sessionToken = readCookieFromRequest(request, SESSION_COOKIE_NAME);
+  const sessionToken = await readCookieFromRequest(request, SESSION_COOKIE_NAME);
   const sessionPayload = sessionToken ? await verifySessionToken(sessionToken) : null;
 
   // Fallback server-to-server acotado (3500ms) para revocación en Broker SSO cuando hay `ssoSid`
@@ -67,7 +68,7 @@ export async function POST(request: Request) {
     });
   }
 
-  const daomIdToken = readCookieFromRequest(request, DAOM_ID_ACCESS_COOKIE);
+  const daomIdToken = await readCookieFromRequest(request, DAOM_ID_ACCESS_COOKIE);
   if (daomIdToken) {
     await revokeDaomIdGlobalSession(daomIdToken);
   }
