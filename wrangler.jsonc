@@ -27,7 +27,7 @@
     "EMAIL_FROM": "DAOM Learning <onboarding@resend.dev>",
     "STORAGE_PROVIDER": "memory",
     "ENABLE_DAOM_ID_AUTH": "false",
-    "ENABLE_DAOM_ID_SSO": "false",
+    "ENABLE_DAOM_ID_SSO": "true",
     "DAOM_ID_SSO_ISSUER": "https://www.daom-weightlifting.com/api/v1/auth/daom-id/sso",
     "DAOM_ID_SSO_CLIENT_ID": "daom-learning"
   },
