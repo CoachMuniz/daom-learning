@@ -118,6 +118,36 @@ class PostgresDatabase implements IDatabase {
         // Ignorar si ya existe
       }
 
+      // Garantizar tablas de sesiones revocables y anti-replay SSO en Postgres (H022)
+      try {
+        await this.pool.query(`
+          CREATE TABLE IF NOT EXISTS user_sessions (
+            sid TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            daom_id_sub TEXT,
+            sso_sid TEXT,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            revoked_at TEXT
+          );
+        `);
+        await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);");
+        await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_daom_sub ON user_sessions(daom_id_sub);");
+        await this.pool.query("CREATE INDEX IF NOT EXISTS idx_user_sessions_sso_sid ON user_sessions(sso_sid);");
+        await this.pool.query(`
+          CREATE TABLE IF NOT EXISTS daom_sso_consumed_jtis (
+            jti TEXT PRIMARY KEY,
+            expires_at TEXT NOT NULL,
+            consumed_at TEXT NOT NULL
+          );
+        `);
+        await this.pool.query(
+          "CREATE INDEX IF NOT EXISTS idx_daom_sso_consumed_jtis_expires ON daom_sso_consumed_jtis(expires_at);"
+        );
+      } catch (err) {
+        console.warn("Error asegurando tablas SSO H022 en Postgres:", err);
+      }
+
       this.schemaApplied = true;
   }
 
@@ -380,6 +410,30 @@ class SqliteDatabase implements IDatabase {
             this.db.exec("ALTER TABLE certificates ADD COLUMN encuentros_acreditados_count INTEGER DEFAULT 0");
             this.db.exec("ALTER TABLE certificates ADD COLUMN version INTEGER DEFAULT 1");
           }
+        } catch {}
+
+        // Garantizar tablas de sesiones revocables y anti-replay SSO (H022)
+        try {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS user_sessions (
+              sid TEXT PRIMARY KEY,
+              user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              daom_id_sub TEXT,
+              sso_sid TEXT,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              revoked_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_daom_sub ON user_sessions(daom_id_sub);
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_sso_sid ON user_sessions(sso_sid);
+            CREATE TABLE IF NOT EXISTS daom_sso_consumed_jtis (
+              jti TEXT PRIMARY KEY,
+              expires_at TEXT NOT NULL,
+              consumed_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_daom_sso_consumed_jtis_expires ON daom_sso_consumed_jtis(expires_at);
+          `);
         } catch {}
 
         this.schemaApplied = true;

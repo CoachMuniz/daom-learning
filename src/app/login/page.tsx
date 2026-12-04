@@ -22,6 +22,17 @@ interface DaomIdConfigResponse {
   enabled?: boolean;
   configured?: boolean;
   googleClientId?: string | null;
+  ssoEnabled?: boolean;
+  ssoConfigured?: boolean;
+}
+
+interface SsoPendingLinkInfo {
+  pending: boolean;
+  email?: string;
+  fullName?: string;
+  hasPassword?: boolean;
+  returnTo?: string;
+  hasActiveMatchingSession?: boolean;
 }
 
 function LoginForm() {
@@ -30,6 +41,7 @@ function LoginForm() {
   const redirectUrl = searchParams.get("redirect") || "/participante";
   const isAdminLogin = redirectUrl === "/admin" || redirectUrl.startsWith("/admin/") || redirectUrl.startsWith("/admin?");
   const linkPending = searchParams.get("link_pending") === "true";
+  const ssoLinkRequired = searchParams.get("sso_link_required") === "1";
   const linkToken = searchParams.get("token") || "";
   const initialEmail = searchParams.get("email") || "";
   const errParam = searchParams.get("error");
@@ -41,6 +53,12 @@ function LoginForm() {
   const [success, setSuccess] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [linkingLoading, setLinkingLoading] = useState(false);
+
+  // H022 SSO: vinculación explícita única de cuenta histórica
+  const [ssoLinkInfo, setSsoLinkInfo] = useState<SsoPendingLinkInfo | null>(null);
+  const [ssoLinkConsent, setSsoLinkConsent] = useState(false);
+  const [ssoLinkPassword, setSsoLinkPassword] = useState("");
+  const [ssoLinkLoading, setSsoLinkLoading] = useState(false);
 
   // H021 Auth-Only: estado DAOM ID GIS controlado por feature flag ENABLE_DAOM_ID_AUTH
   const [daomIdConfig, setDaomIdConfig] = useState<DaomIdConfigResponse | null>(null);
@@ -57,7 +75,7 @@ function LoginForm() {
 
   // Reutilización segura de sesión si ya está autenticado con los permisos requeridos
   useEffect(() => {
-    if (errParam || linkPending) return;
+    if (errParam || linkPending || ssoLinkRequired) return;
     let active = true;
     fetch("/api/auth/me")
       .then((res) => (res.ok ? res.json() : null))
@@ -77,7 +95,23 @@ function LoginForm() {
     return () => {
       active = false;
     };
-  }, [errParam, linkPending, isAdminLogin, redirectUrl, router]);
+  }, [errParam, linkPending, ssoLinkRequired, isAdminLogin, redirectUrl, router]);
+
+  useEffect(() => {
+    if (!ssoLinkRequired) return;
+    let cancelled = false;
+    fetch("/api/auth/daom-id/sso/link", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : { pending: false }))
+      .then((data: SsoPendingLinkInfo) => {
+        if (!cancelled) setSsoLinkInfo(data);
+      })
+      .catch(() => {
+        if (!cancelled) setSsoLinkInfo({ pending: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ssoLinkRequired]);
 
   useEffect(() => {
     if (errParam) {
@@ -89,6 +123,8 @@ function LoginForm() {
         setError(
           "El inicio de sesión con Google requiere credenciales activas en Google Cloud Console. Podés ingresar con tu correo y contraseña habituales."
         );
+      } else if (errParam === "sso_error") {
+        setError("No pudimos completar el ingreso con DAOM ID. Intentá nuevamente o ingresá con tus credenciales habituales.");
       } else {
         setError("No pudimos completar el ingreso con Google. Intentá nuevamente");
       }
@@ -96,20 +132,20 @@ function LoginForm() {
   }, [errParam]);
 
   useEffect(() => {
-    if (linkPending) return;
+    if (linkPending || ssoLinkRequired) return;
     let cancelled = false;
     fetch("/api/auth/daom-id/config", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : { enabled: false }))
+      .then((res) => (res.ok ? res.json() : { enabled: false, ssoEnabled: false }))
       .then((data: DaomIdConfigResponse) => {
         if (!cancelled) setDaomIdConfig(data);
       })
       .catch(() => {
-        if (!cancelled) setDaomIdConfig({ enabled: false });
+        if (!cancelled) setDaomIdConfig({ enabled: false, ssoEnabled: false });
       });
     return () => {
       cancelled = true;
     };
-  }, [linkPending]);
+  }, [linkPending, ssoLinkRequired]);
 
   useEffect(() => {
     if (
@@ -294,6 +330,46 @@ function LoginForm() {
     }
   }
 
+  // H022 SSO: vinculación explícita única de cuenta histórica con DAOM ID
+  async function handleSsoLinkAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!ssoLinkConsent) {
+      setError("Debés marcar la casilla de consentimiento explícito para vincular tu cuenta.");
+      return;
+    }
+    setSsoLinkLoading(true);
+    try {
+      const payload: Record<string, unknown> = {
+        explicitConsent: true,
+      };
+      if (!ssoLinkInfo?.hasActiveMatchingSession && ssoLinkPassword) {
+        payload.password = ssoLinkPassword;
+      }
+
+      const res = await fetch("/api/auth/daom-id/sso/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || "No pudimos confirmar la vinculación con DAOM ID.");
+      }
+
+      setSuccess("¡Cuenta histórica vinculada con DAOM ID! Redirigiendo a tu espacio...");
+      setTimeout(() => {
+        router.push(data.redirectUrl || redirectUrl);
+        router.refresh();
+      }, 700);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSsoLinkLoading(false);
+    }
+  }
+
   return (
     <div className="max-w-md mx-auto px-4 py-16 sm:py-24 space-y-8">
       <div className="text-center space-y-2">
@@ -330,8 +406,140 @@ function LoginForm() {
         </div>
       )}
 
-      {/* Caso B: Vinculación Segura de Cuenta Existente */}
-      {linkPending && linkToken ? (
+      {/* Caso A (H022 SSO): Vinculación Explícita Única de Cuenta Histórica con DAOM ID */}
+      {ssoLinkRequired ? (
+        <div
+          data-testid="learning-sso-link-box"
+          className="bg-white p-6 sm:p-8 rounded-lg border border-daom-blue-soft shadow-card space-y-5"
+        >
+          <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-daom-blue mt-0.5" />
+            <div>
+              <p className="font-bold">Cuenta histórica de DAOM Learning detectada</p>
+              <p className="text-neutral-700 mt-1">
+                Por seguridad, no vinculamos cuentas automáticamente por correo. Confirmá tu titularidad una única vez para asociar tu DAOM ID conservando todas tus inscripciones, certificados y rol.
+              </p>
+              {ssoLinkInfo?.email && (
+                <p className="text-[11px] text-neutral-600 font-mono mt-1">
+                  Cuenta: <strong>{ssoLinkInfo.email}</strong>
+                </p>
+              )}
+            </div>
+          </div>
+
+          {ssoLinkInfo === null ? (
+            <div className="py-6 text-center text-xs text-daom-neutral-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-daom-blue" />
+              <span>Verificando solicitud de vinculación...</span>
+            </div>
+          ) : !ssoLinkInfo.pending ? (
+            <div className="space-y-4 text-center">
+              <p className="text-xs text-daom-neutral-600">
+                La solicitud de vinculación expiró o ya fue procesada.
+              </p>
+              <a
+                href={`/api/auth/daom-id/sso/start?returnTo=${encodeURIComponent(redirectUrl)}`}
+                className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-bold text-white bg-daom-blue hover:bg-daom-blue-dark rounded-md min-h-[44px] transition-colors shadow-sm"
+              >
+                <span>Intentar nuevamente con DAOM ID</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+            </div>
+          ) : (
+            <form onSubmit={handleSsoLinkAccount} className="space-y-4">
+              {ssoLinkInfo.hasActiveMatchingSession ? (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-800 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+                  <span>
+                    Tu sesión local histórica ya está verificada. Solo confirmá tu consentimiento para completar la vinculación.
+                  </span>
+                </div>
+              ) : ssoLinkInfo.hasPassword ? (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="sso-link-password"
+                    className="block text-xs font-bold text-daom-neutral-800 uppercase"
+                  >
+                    Contraseña de tu cuenta histórica DAOM Learning
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="password"
+                      id="sso-link-password"
+                      required
+                      value={ssoLinkPassword}
+                      onChange={(e) => setSsoLinkPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-daom-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-daom-blue min-h-[44px]"
+                    />
+                    <Lock className="w-4 h-4 text-daom-neutral-400 absolute left-3 top-3.5" />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs text-daom-neutral-700 leading-relaxed">
+                    Tu cuenta histórica usa acceso previo con Google sin contraseña local. Iniciá sesión una vez con tu Google histórico para verificar titularidad y volver automáticamente aquí:
+                  </p>
+                  <a
+                    href={`/api/auth/google?redirect=${encodeURIComponent(
+                      `/login?sso_link_required=1&redirect=${encodeURIComponent(redirectUrl)}`
+                    )}`}
+                    className="w-full min-h-[44px] px-4 py-3 bg-white border border-daom-neutral-300 hover:bg-neutral-50 text-neutral-800 rounded-md font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                  >
+                    <span>Verificar titularidad con Google histórico</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                </div>
+              )}
+
+              {(ssoLinkInfo.hasActiveMatchingSession || ssoLinkInfo.hasPassword) && (
+                <>
+                  <label className="flex items-start gap-2.5 text-xs text-daom-neutral-700 cursor-pointer select-none">
+                    <input
+                      id="sso-link-consent"
+                      type="checkbox"
+                      checked={ssoLinkConsent}
+                      onChange={(e) => setSsoLinkConsent(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-daom-neutral-300 text-daom-blue focus:ring-daom-blue"
+                    />
+                    <span>
+                      Autorizo vincular mi cuenta histórica de DAOM Learning con mi DAOM ID (conservando mis inscripciones, pagos, certificados y rol).
+                    </span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={ssoLinkLoading || !ssoLinkConsent}
+                    className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-bold text-white bg-daom-blue hover:bg-daom-blue-dark disabled:opacity-50 rounded-md min-h-[44px] transition-colors shadow-sm"
+                  >
+                    {ssoLinkLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Confirmando vinculación...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Confirmar y vincular con DAOM ID</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
+
+              <div className="text-center pt-2">
+                <Link
+                  href={`/login?redirect=${encodeURIComponent(redirectUrl)}`}
+                  className="text-xs text-daom-neutral-500 hover:text-daom-blue underline"
+                >
+                  Cancelar y volver al acceso tradicional
+                </Link>
+              </div>
+            </form>
+          )}
+        </div>
+      ) : linkPending && linkToken ? (
+        /* Caso B: Vinculación Segura de Cuenta Existente (Legacy Google / H021) */
         <div className="bg-white p-6 sm:p-8 rounded-lg border border-daom-blue-soft shadow-card space-y-5">
           <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 shrink-0 text-daom-blue mt-0.5" />
@@ -398,8 +606,20 @@ function LoginForm() {
       ) : (
         /* Caso: Flujo Normal de Inicio de Sesión */
         <div className="bg-white p-6 sm:p-8 rounded-lg border border-daom-neutral-200 shadow-card space-y-6">
-          {/* ACCIÓN PRINCIPAL: CONTINUAR CON GOOGLE (DAOM ID GIS cuando flag activo, fallback legacy si está OFF) */}
-          <div className="space-y-2">
+          {/* ACCIÓN PRINCIPAL: DAOM ID SSO (cuando ENABLE_DAOM_ID_SSO=true) + Google + Correo */}
+          <div className="space-y-2.5">
+            {daomIdConfig?.ssoEnabled && daomIdConfig?.ssoConfigured && (
+              <a
+                href={`/api/auth/daom-id/sso/start?returnTo=${encodeURIComponent(redirectUrl)}`}
+                data-testid="learning-daom-id-sso-button"
+                className="w-full min-h-[44px] px-4 py-3 bg-daom-blue hover:bg-daom-blue-dark text-white rounded-md font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-daom-blue"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Continuar con DAOM ID</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </a>
+            )}
+
             {daomIdConfig?.enabled && daomIdConfig?.configured && (
               <div className="flex flex-col items-center justify-center gap-2">
                 <div

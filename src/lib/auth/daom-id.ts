@@ -9,7 +9,7 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { createLocalJWKSet, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey, type KeyLike } from "jose";
+import { clearSsoJwksCache, verifyEs256JwtWithJwks } from "@/lib/auth/daom-id-sso";
 import { getDatabase } from "@/lib/db/client";
 import { recordAuditLog } from "@/lib/db/repository";
 
@@ -21,8 +21,6 @@ export const DEFAULT_DAOM_GOOGLE_CLIENT_ID =
 
 const localReplayCache = new Set<string>();
 const MAX_LOCAL_REPLAY_CACHE = 2000;
-const jwksCache = new Map<string, { jwks: ReturnType<typeof createLocalJWKSet>; fetchedAt: number }>();
-const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function readRuntimeVar(name: string): string {
   try {
@@ -289,29 +287,7 @@ export async function consumeGoogleIdTokenReplay(
 
 export function clearLocalGisReplayCache(): void {
   localReplayCache.clear();
-  jwksCache.clear();
-}
-
-async function getSupabaseJwks(
-  supabaseUrl: string,
-  httpFetch: typeof fetch = fetch
-): Promise<ReturnType<typeof createLocalJWKSet>> {
-  const jwksUri = `${supabaseUrl.replace(/\/+$/, "")}/auth/v1/.well-known/jwks.json`;
-  const cached = jwksCache.get(jwksUri);
-  if (cached && Date.now() - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return cached.jwks;
-  }
-  const res = await httpFetch(jwksUri, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-  });
-  if (!res.ok) {
-    throw new Error(`JWKS_FETCH_FAILED_${res.status}`);
-  }
-  const jwksJson = (await res.json()) as JSONWebKeySet;
-  const jwks = createLocalJWKSet(jwksJson);
-  jwksCache.set(jwksUri, { jwks, fetchedAt: Date.now() });
-  return jwks;
+  clearSsoJwksCache();
 }
 
 export interface VerifiedDaomIdClaims {
@@ -326,18 +302,37 @@ export async function verifyDaomIdJwtWithJwks(params: {
   accessToken: string;
   supabaseUrl: string;
   fetchImpl?: typeof fetch;
-  customVerificationKey?: KeyLike | Uint8Array | JWTVerifyGetKey;
+  customVerificationKey?: CryptoKey | Record<string, any>;
 }): Promise<{ ok: true; claims: VerifiedDaomIdClaims } | { ok: false; error: string }> {
   try {
-    const expectedIssuer = `${params.supabaseUrl.replace(/\/+$/, "")}/auth/v1`;
-    const keyOrJwks =
-      params.customVerificationKey ||
-      (await getSupabaseJwks(params.supabaseUrl, params.fetchImpl || fetch));
-    const { payload } = await jwtVerify(params.accessToken, keyOrJwks as any, {
-      issuer: expectedIssuer,
-      audience: "authenticated",
-      clockTolerance: 5,
+    const baseUrl = params.supabaseUrl.replace(/\/+$/, "");
+    const expectedIssuer = `${baseUrl}/auth/v1`;
+    const jwksUrl = `${baseUrl}/auth/v1/.well-known/jwks.json`;
+
+    const verified = await verifyEs256JwtWithJwks({
+      token: params.accessToken,
+      jwksUrl: params.customVerificationKey ? undefined : jwksUrl,
+      fetchImpl: params.fetchImpl,
+      customPublicKey: params.customVerificationKey,
+      clockToleranceSec: 5,
     });
+
+    if (!verified.ok) {
+      return { ok: false, error: verified.error };
+    }
+
+    const { payload } = verified;
+    if (String(payload.iss || "").replace(/\/+$/, "") !== expectedIssuer) {
+      return { ok: false, error: "DAOM_ID_JWT_INVALID_ISS" };
+    }
+
+    const aud = payload.aud;
+    const audOk =
+      aud === "authenticated" ||
+      (Array.isArray(aud) && aud.some((item) => item === "authenticated"));
+    if (!audOk) {
+      return { ok: false, error: "DAOM_ID_JWT_INVALID_AUD" };
+    }
 
     const daomIdSub = String(payload.sub || "").trim();
     const email = String(payload.email || "").trim().toLowerCase();
@@ -369,7 +364,7 @@ export async function exchangeGoogleIdTokenWithSupabase(params: {
   idToken: string;
   rawNonce: string;
   fetchImpl?: typeof fetch;
-  customVerificationKey?: KeyLike | Uint8Array | JWTVerifyGetKey;
+  customVerificationKey?: CryptoKey | Record<string, any>;
 }): Promise<
   | {
       ok: true;
@@ -410,6 +405,7 @@ export async function exchangeGoogleIdTokenWithSupabase(params: {
   const verified = await verifyDaomIdJwtWithJwks({
     accessToken,
     supabaseUrl: params.supabaseUrl,
+    fetchImpl: params.fetchImpl,
     customVerificationKey: params.customVerificationKey,
   });
 

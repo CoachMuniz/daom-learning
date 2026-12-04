@@ -12,10 +12,21 @@ export interface SessionPayload {
   email: string;
   role: "ADMIN" | "PARTICIPANT" | "STAFF";
   fullName: string;
+  sid?: string;
+  ssoSid?: string;
 }
 
 export async function signSessionToken(payload: SessionPayload, expiresIn = "7d"): Promise<string> {
-  return await new SignJWT({ ...payload })
+  const claims: Record<string, unknown> = {
+    userId: payload.userId,
+    email: payload.email,
+    role: payload.role,
+    fullName: payload.fullName,
+  };
+  if (payload.sid) claims.sid = payload.sid;
+  if (payload.ssoSid) claims.ssoSid = payload.ssoSid;
+
+  return await new SignJWT(claims)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(expiresIn)
@@ -28,12 +39,19 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
     const { payload } = await jwtVerify(token, getJwtSecret(), {
       issuer: "daom-learning",
     });
-    return {
+    const result: SessionPayload = {
       userId: payload.userId as string,
       email: payload.email as string,
       role: payload.role as "ADMIN" | "PARTICIPANT" | "STAFF",
       fullName: payload.fullName as string,
     };
+    if (typeof payload.sid === "string" && payload.sid.trim()) {
+      result.sid = payload.sid.trim();
+    }
+    if (typeof payload.ssoSid === "string" && payload.ssoSid.trim()) {
+      result.ssoSid = payload.ssoSid.trim();
+    }
+    return result;
   } catch {
     return null;
   }
