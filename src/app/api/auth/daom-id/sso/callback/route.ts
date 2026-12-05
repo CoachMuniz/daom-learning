@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
         status: 302,
         headers: SSO_NO_STORE_HEADERS,
       });
-      setHostOnlyCookie(res, DAOM_SSO_CHECKED_COOKIE, "1", 120);
+      setHostOnlyCookie(res, DAOM_SSO_CHECKED_COOKIE, "1", 20);
       return finalizeResponse(res);
     }
 
@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
       status: 302,
       headers: SSO_NO_STORE_HEADERS,
     });
-    setHostOnlyCookie(res, DAOM_SSO_CHECKED_COOKIE, "1", 120);
+    setHostOnlyCookie(res, DAOM_SSO_CHECKED_COOKIE, "1", 20);
     return finalizeResponse(res);
   }
 

@@ -545,7 +545,7 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
     );
     expect(checkedCookie).toBeTruthy();
     expect(checkedCookie).toContain(`${DAOM_SSO_CHECKED_COOKIE}=1`);
-    expect(checkedCookie!.toLowerCase()).toContain("max-age=120");
+    expect(checkedCookie!.toLowerCase()).toContain("max-age=20");
     expect(checkedCookie!.toLowerCase()).not.toContain("domain=");
 
     // Transacción limpia (Max-Age=0)
@@ -1193,11 +1193,17 @@ describe("H022 Phase 3 — DAOM Learning Bidirectional DAOM ID SSO Client & Glob
     process.env.DAOM_ID_SSO_CLIENT_SECRET = "";
     await expect(CampusPage()).rejects.toThrow("NEXT_REDIRECT:/login?redirect=/campus");
 
-    // Cuando DAOM_ID_SSO_CLIENT_SECRET SÍ está configurado y no hay daom_sso_checked -> redirige a silent SSO
+    // Cuando DAOM_ID_SSO_CLIENT_SECRET SÍ está configurado -> /campus SIEMPRE verifica SSO silencioso
+    // incluso si existía una cookie previa daom_sso_checked=1 (evita mostrar /login tras iniciar sesión en DAOM Web)
     process.env.DAOM_ID_SSO_CLIENT_SECRET = TEST_CLIENT_SECRET;
     await expect(CampusPage()).rejects.toThrow(
       "NEXT_REDIRECT:/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus"
     );
+    mockNextCookies.set(DAOM_SSO_CHECKED_COOKIE, "1");
+    await expect(CampusPage()).rejects.toThrow(
+      "NEXT_REDIRECT:/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus"
+    );
+    mockNextCookies.clear();
 
     // MEDIUM-3: logout_token sin typ="logout+jwt" rechazado (400)
     const noTypLogoutJwt = await signBrokerLogoutToken({

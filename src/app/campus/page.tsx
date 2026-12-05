@@ -1,8 +1,7 @@
 import React from "react";
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/session";
-import { DAOM_SSO_CHECKED_COOKIE, getDaomIdSsoConfig } from "@/lib/auth/daom-id-sso";
+import { getDaomIdSsoConfig } from "@/lib/auth/daom-id-sso";
 import {
   getUserEnrollments,
   getUserMaterialEntitlements,
@@ -23,11 +22,11 @@ export default async function CampusPage() {
   if (!user) {
     const ssoCfg = getDaomIdSsoConfig();
     if (ssoCfg.enabled && ssoCfg.clientSecret) {
-      const cookieStore = await cookies();
-      const ssoChecked = cookieStore.get(DAOM_SSO_CHECKED_COOKIE)?.value;
-      if (ssoChecked !== "1") {
-        redirect("/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus");
-      }
+      // Consultar siempre al Broker central vía prompt=none: si no hay sesión central,
+      // el callback redirige a /login?redirect=/campus (nunca de vuelta a /campus),
+      // por lo que no existe riesgo de bucle y cualquier ingreso reciente en DAOM Web
+      // entra directo al Campus sin mostrar pantalla de login.
+      redirect("/api/auth/daom-id/sso/start?prompt=none&returnTo=/campus");
     }
     redirect("/login?redirect=/campus");
   }

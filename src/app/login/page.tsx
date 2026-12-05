@@ -24,6 +24,7 @@ interface DaomIdConfigResponse {
   googleClientId?: string | null;
   ssoEnabled?: boolean;
   ssoConfigured?: boolean;
+  ssoChecked?: boolean;
 }
 
 interface SsoPendingLinkInfo {
@@ -132,21 +133,39 @@ function LoginForm() {
     }
   }, [errParam]);
 
+  // H022: verificación silenciosa automática desde /login cuando aún no se consultó el Broker central
+  const [silentSsoRedirecting, setSilentSsoRedirecting] = useState(false);
+
   useEffect(() => {
     if (linkPending || ssoLinkRequired) return;
     let cancelled = false;
-    fetch("/api/auth/daom-id/config", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : { enabled: false, ssoEnabled: false }))
-      .then((data: DaomIdConfigResponse) => {
-        if (!cancelled) setDaomIdConfig(data);
-      })
-      .catch(() => {
-        if (!cancelled) setDaomIdConfig({ enabled: false, ssoEnabled: false });
-      });
+    Promise.all([
+      fetch("/api/auth/daom-id/config", { cache: "no-store", credentials: "same-origin" })
+        .then((res) => (res.ok ? res.json() : { enabled: false, ssoEnabled: false }))
+        .catch(() => ({ enabled: false, ssoEnabled: false })),
+      fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
+        .then((res) => (res.ok ? res.json() : { authenticated: false }))
+        .catch(() => ({ authenticated: false })),
+    ]).then(([data, me]: [DaomIdConfigResponse, any]) => {
+      if (cancelled) return;
+      setDaomIdConfig(data);
+      if (
+        !me?.authenticated &&
+        !errParam &&
+        data?.ssoEnabled &&
+        data?.ssoConfigured &&
+        !data?.ssoChecked
+      ) {
+        setSilentSsoRedirecting(true);
+        window.location.replace(
+          `/api/auth/daom-id/sso/start?prompt=none&returnTo=${encodeURIComponent(redirectUrl || "/campus")}`
+        );
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [linkPending, ssoLinkRequired]);
+  }, [linkPending, ssoLinkRequired, errParam, redirectUrl]);
 
   useEffect(() => {
     if (
@@ -373,6 +392,17 @@ function LoginForm() {
     }
   }
 
+  if (silentSsoRedirecting) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-24 text-center space-y-3">
+        <Loader2 className="w-7 h-7 animate-spin text-daom-blue mx-auto" />
+        <p className="text-sm font-semibold text-daom-neutral-700">
+          Verificando tu acceso DAOM...
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-md mx-auto px-4 py-16 sm:py-24 space-y-8">
       <div className="text-center space-y-2">
@@ -418,13 +448,13 @@ function LoginForm() {
           <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 shrink-0 text-daom-blue mt-0.5" />
             <div>
-              <p className="font-bold">Cuenta histórica de DAOM Learning detectada</p>
+              <p className="font-bold">Encontramos tu cuenta anterior de DAOM Learning</p>
               <p className="text-neutral-700 mt-1">
-                Por seguridad, no vinculamos cuentas automáticamente por correo. Confirmá tu titularidad una única vez para asociar tu DAOM ID conservando todas tus inscripciones, certificados y rol.
+                Para proteger tu historial, te pedimos confirmar una única vez que esta cuenta te pertenece. Tus cursos, inscripciones, certificados y permisos se conservan intactos.
               </p>
               {ssoLinkInfo?.email && (
                 <p className="text-[11px] text-neutral-600 font-mono mt-1">
-                  Cuenta: <strong>{ssoLinkInfo.email}</strong>
+                  Correo: <strong>{ssoLinkInfo.email}</strong>
                 </p>
               )}
             </div>
